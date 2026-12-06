@@ -44,7 +44,8 @@
           <tr><td><code>GET /api/v1/messaging/conversations/{id}/messages?before=…&amp;limit=50</code></td><td><code>before</code> = <code>createdAt</code> du plus ancien affiché ; <code>limit</code> de 1 à 200</td><td>Messages, du plus récent au plus ancien</td></tr>
           <tr><td><code>POST /api/v1/messaging/conversations/{id}/messages</code></td><td><code>{"from":"client-1042","text":"Bonjour"}</code> (4000 caractères au plus)</td><td>201, le message</td></tr>
           <tr><td><code>POST /api/v1/messaging/conversations/{id}/attachments</code></td><td>multipart : <code>from</code>, <code>file</code>, <code>text</code> (légende), <code>durationMs</code> (vocal)</td><td>201, le message (<code>AUDIO</code> si <code>audio/*</code>, sinon <code>FILE</code>)</td></tr>
-          <tr><td><code>GET /api/v1/messaging/messages/{id}/content</code></td><td>—</td><td>Le fichier (type et taille d'origine)</td></tr>
+          <tr><td><code>GET /api/v1/messaging/conversations/{id}/messages/{messageId}/content?userId=…</code></td><td><code>userId</code> : l'utilisateur connecté chez vous</td><td>Le fichier (type et taille d'origine) ; 404 si le message n'est pas dans cette conversation, 403 si <code>userId</code> n'en est pas membre</td></tr>
+          <tr><td><code>GET /api/v1/messaging/messages/{id}/content</code></td><td><code>userId</code> facultatif</td><td>Ancienne forme : sans <code>userId</code>, aucun contrôle d'appartenance. Préférez la route ci-dessus</td></tr>
           <tr><td><code>POST /api/v1/messaging/conversations/{id}/read</code></td><td><code>{"userId":"client-1042"}</code></td><td><code>{"marked": n}</code></td></tr>
           <tr><td><code>DELETE /api/v1/messaging/messages/{id}?userId=…</code></td><td>—</td><td>204 ; seul l'auteur supprime ; le fichier est retiré du stockage</td></tr>
           <tr><td><code>POST /api/v1/messaging/tokens</code></td><td><code>{"userId":"client-1042","name":"M. Kaba","ttlSeconds":300}</code></td><td><code>token</code>, <code>expiresAt</code>, <code>wsUrl</code></td></tr>
@@ -188,9 +189,14 @@
                         .retrieve().body(Message.class);
             }
 
-            /** Contenu d'un vocal ou d'un fichier (10 Mo au plus par défaut). */
-            public ResponseEntity<byte[]> content(UUID messageId) {
-                return api.get().uri("/messaging/messages/{id}/content", messageId).retrieve().toEntity(byte[].class);
+            /**
+             * Contenu d'un vocal ou d'un fichier (10 Mo au plus par défaut). La plateforme vérifie que le message
+             * appartient à la conversation (sinon 404) et que userId en est membre (sinon 403).
+             */
+            public ResponseEntity<byte[]> content(UUID conversationId, UUID messageId, String userId) {
+                return api.get().uri(u -> u.path("/messaging/conversations/{c}/messages/{m}/content")
+                                .queryParam("userId", userId).build(conversationId, messageId))
+                        .retrieve().toEntity(byte[].class);
             }
 
             public void markRead(UUID id, String userId) {
@@ -216,7 +222,6 @@
         package com.example.web;
 
         import com.example.security.CurrentUser;
-        import com.example.streaming.messaging.AttachmentIndex;
         import com.example.streaming.messaging.MessagingClient;
         import com.example.streaming.messaging.MessagingModels.*;
         import org.springframework.format.annotation.DateTimeFormat;
@@ -235,15 +240,12 @@
 
             private final MessagingClient messaging;
             private final CurrentUser user;
-            private final UserDirectory directory;      // votre annuaire
-            private final AttachmentIndex attachments;  // messageId -> conversationId (voir plus bas)
+            private final UserDirectory directory; // votre annuaire
 
-            public MessagingController(MessagingClient messaging, CurrentUser user, UserDirectory directory,
-                                       AttachmentIndex attachments) {
+            public MessagingController(MessagingClient messaging, CurrentUser user, UserDirectory directory) {
                 this.messaging = messaging;
                 this.user = user;
                 this.directory = directory;
-                this.attachments = attachments;
             }
 
             record OpenRequest(String with) {
@@ -286,17 +288,13 @@
             public Message upload(@PathVariable UUID id, @RequestPart("file") MultipartFile file,
                                   @RequestParam(required = false) Integer durationMs) {
                 requireMember(id);
-                Message m = messaging.upload(id, user.id(), file, durationMs);
-                attachments.save(m.id(), id);
-                return m;
+                return messaging.upload(id, user.id(), file, durationMs);
             }
 
-            /** Relaie un vocal ou un fichier au navigateur, après contrôle d'appartenance. */
+            /** Relaie un vocal ou un fichier au navigateur. La plateforme vérifie conversation et appartenance. */
             @GetMapping("/conversations/{id}/attachments/{messageId}")
             public ResponseEntity<byte[]> content(@PathVariable UUID id, @PathVariable UUID messageId) {
-                requireMember(id);
-                if (!attachments.belongsTo(messageId, id)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-                ResponseEntity<byte[]> r = messaging.content(messageId);
+                ResponseEntity<byte[]> r = messaging.content(id, messageId, user.id());
                 return ResponseEntity.ok()
                         .contentType(r.getHeaders().getContentType())
                         .header("X-Content-Type-Options", "nosniff")
@@ -331,23 +329,8 @@
             }
         }
       </script>
-      <div class="callout warn">
-        <p><strong>Pourquoi un <code>AttachmentIndex</code> ?</strong> La route de contenu de l'API ne prend que l'identifiant du message. Pour qu'un membre
-          d'une conversation ne puisse pas lire le fichier d'une <em>autre</em> conversation, votre back-end garde le lien message → conversation.
-          Tous les fichiers passent par votre back-end : enregistrez ce lien au téléversement (une petite table suffit), ou à la réception du webhook <code>message.created</code>.</p>
-      </div>
-      <script type="text/plain" class="code" data-lang="java" data-file="streaming/messaging/AttachmentIndex.java">
-        package com.example.streaming.messaging;
-
-        import java.util.UUID;
-
-        /** Lien message -> conversation des pièces jointes. À implémenter avec votre base (JPA, JDBC…). */
-        public interface AttachmentIndex {
-            void save(UUID messageId, UUID conversationId);
-
-            boolean belongsTo(UUID messageId, UUID conversationId);
-        }
-      </script>
+      <div class="callout tip"><p><strong>Contrôle des fichiers :</strong> la route de contenu reçoit la conversation et l'utilisateur connecté.
+        La plateforme refuse un message d'une autre conversation (404) et un utilisateur qui n'en est pas membre (403) : votre back-end n'a rien à mémoriser.</p></div>
       <script type="text/plain" class="code" data-lang="yaml" data-file="application.yml (taille des fichiers)">
         spring:
           servlet:
