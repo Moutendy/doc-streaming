@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Erreurs, quotas et sécurité — Streaming Platform Docs</title>
+  <meta name="description" content="Codes d'erreur, quotas, liste de contrôle de sécurité et questions fréquentes pour l'intégration de la plateforme de streaming." />
+  <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="assets/css/style.css" />
+</head>
+<body data-page="reference">
+  <header id="site-header"></header>
+  <div class="layout">
+    <nav class="sidebar" id="sidebar"></nav>
+    <main class="content">
+      <div class="breadcrumb"><a href="index.html">Accueil</a> › Intégration › Erreurs, quotas, sécurité</div>
+      <div class="page-hero">
+        <div class="service-icon ic-navy" data-icon="shield"></div>
+        <h1>Erreurs, quotas et sécurité</h1>
+        <p>La référence à garder sous la main : ce que signifie chaque erreur, où s'appliquent les quotas, et la liste de contrôle avant la mise en production.</p>
+      </div>
+
+      <h2>Codes HTTP de l'API</h2>
+      <table>
+        <thead><tr><th>Code</th><th>Signification</th><th>Exemples</th><th>À faire</th></tr></thead>
+        <tbody>
+          <tr><td><code>400</code></td><td>Requête invalide</td><td>Champ obligatoire manquant, <code>ttlSeconds</code> hors bornes, texte trop long</td><td>Corriger la requête</td></tr>
+          <tr><td><code>401</code></td><td>Jeton d'accès absent, invalide ou expiré</td><td>Identifiants incorrects, client supprimé</td><td>Vérifier la configuration ; ne pas le renvoyer tel quel au navigateur</td></tr>
+          <tr><td><code>403</code></td><td>Interdit</td><td>Service non activé, application désactivée, utilisateur qui n'est pas membre de la conversation ou correspondant de l'appel</td><td>Demander l'activation à l'administrateur, ou vérifier vos contrôles</td></tr>
+          <tr><td><code>404</code></td><td>Introuvable</td><td>Ressource inexistante ou d'une autre application</td><td>—</td></tr>
+          <tr><td><code>409</code></td><td>Règle métier</td><td>S'appeler soi-même, correspondant déjà en communication, direct ou appel terminé</td><td>Afficher le message à l'utilisateur</td></tr>
+          <tr><td><code>413</code></td><td>Fichier trop volumineux</td><td>Plus de 10 Mo</td><td>Limiter côté Angular</td></tr>
+          <tr><td><code>415</code></td><td>Type de fichier refusé</td><td>Exécutable, archive…</td><td>Filtrer avec <code>accept</code> sur le champ fichier</td></tr>
+          <tr><td><code>429</code></td><td>Quota atteint</td><td>Appels simultanés</td><td>Proposer de réessayer plus tard</td></tr>
+          <tr><td><code>503</code></td><td>Stockage indisponible</td><td>Drive non configuré ou injoignable</td><td>Désactiver l'envoi de fichiers temporairement</td></tr>
+        </tbody>
+      </table>
+      <p>Côté vidéo, le serveur répond <code>401</code> à un WHIP / WHEP refusé : jeton expiré, appel pas encore décroché, participant sans la parole,
+        quota atteint, utilisateur exclu. Les refus du canal temps réel arrivent en message <code>erreur</code> (action refusée, connexion gardée)
+        ou <code>fin</code> (connexion fermée, avec une <code>raison</code>).</p>
+
+      <h3>Raisons de fin du canal temps réel</h3>
+      <table>
+        <thead><tr><th>Raison</th><th>Sens</th></tr></thead>
+        <tbody>
+          <tr><td><code>jeton_refuse</code></td><td>Jeton invalide, expiré, d'un autre service ou d'une autre salle</td></tr>
+          <tr><td><code>auth_requise</code>, <code>auth_expiree</code></td><td>Le premier message n'est pas <code>auth</code>, ou il n'est pas arrivé dans les 10 secondes</td></tr>
+          <tr><td><code>conference_terminee</code></td><td>La conférence a été terminée</td></tr>
+          <tr><td><code>expulse</code></td><td>L'utilisateur a été retiré de la conférence</td></tr>
+          <tr><td><code>complet</code></td><td>La conférence a atteint son nombre maximum de participants</td></tr>
+          <tr><td><code>declined</code>, <code>cancelled</code>, <code>no_answer</code>, <code>hangup</code>, <code>disconnected</code>, <code>ended_by_api</code></td><td>Fin d'un appel (voir <a href="appels.html#statuts-et-raisons-de-fin">Appels</a>)</td></tr>
+          <tr><td><code>application_supprimee</code></td><td>Canal des messages : l'application a été supprimée par l'administrateur de la plateforme (un appel en cours finit alors en <code>application_deleted</code>, une conférence en <code>conference_terminee</code>)</td></tr>
+        </tbody>
+      </table>
+
+      <h2>Quotas</h2>
+      <p>Les quotas font partie de votre package ; <code>GET /api/v1/me</code> renvoie leurs valeurs.</p>
+      <table>
+        <thead><tr><th>Quota</th><th>Défaut</th><th>Vérifié à</th><th>Effet quand il est atteint</th></tr></thead>
+        <tbody>
+          <tr><td>Directs simultanés</td><td>selon le package</td><td>WHIP du diffuseur</td><td>WHIP refusé</td></tr>
+          <tr><td>Spectateurs simultanés</td><td>selon le package</td><td>WHEP du spectateur</td><td>WHEP refusé</td></tr>
+          <tr><td>Conférences simultanées</td><td>1</td><td>Première diffusion d'une conférence</td><td>WHIP refusé</td></tr>
+          <tr><td>Participants par conférence</td><td>100</td><td>Connexion au canal (l'animateur entre toujours)</td><td><code>fin</code> avec <code>complet</code></td></tr>
+          <tr><td>Intervenants simultanés</td><td>4 (10 au plus)</td><td><code>donner_parole</code> et WHIP</td><td><code>erreur</code> / WHIP refusé</td></tr>
+          <tr><td>Appels simultanés</td><td>10</td><td><code>POST /api/v1/calls</code></td><td>429</td></tr>
+          <tr><td>Taille et type des fichiers</td><td>10 Mo ; audio, image, vidéo, PDF, texte</td><td>Téléversement</td><td>413 / 415</td></tr>
+        </tbody>
+      </table>
+
+      <h2>Liste de contrôle avant la production</h2>
+      <ul class="checklist">
+        <li><code>client_secret</code> et clé de webhook dans un coffre ou des variables d'environnement, absents de Git et des journaux.</li>
+        <li>L'identifiant et le rôle de chaque jeton court viennent de la session de l'utilisateur connecté chez vous, jamais d'un paramètre envoyé par le navigateur.</li>
+        <li>Avant de délivrer un jeton ou de relayer un fichier : l'utilisateur a accès à ce direct, cette conférence, cet appel ou cette conversation.</li>
+        <li>Réponses contenant un jeton servies avec <code>Cache-Control: no-store</code>.</li>
+        <li>Signature des webhooks vérifiée sur le corps brut, tolérance de 5 minutes, dédoublonnage par <code>id</code>.</li>
+        <li>URL de webhook en HTTPS ; votre site servi en HTTPS (obligatoire pour la caméra et le micro).</li>
+        <li>Fichiers relayés avec <code>X-Content-Type-Options: nosniff</code> ; un fichier non image n'est pas affiché dans la page.</li>
+        <li>Jetons courts gardés en mémoire dans Angular (pas de <code>localStorage</code>), redemandés à chaque connexion.</li>
+        <li>Une erreur 401 de la plateforme n'est pas renvoyée telle quelle au navigateur (c'est un problème de vos identifiants, pas de l'utilisateur).</li>
+        <li>Plan de rotation : vous savez à qui demander un nouveau <code>client_secret</code> ou une nouvelle clé de webhook en cas de fuite.</li>
+      </ul>
+
+      <h2>Questions fréquentes</h2>
+      <h3>Pourquoi le navigateur ne peut-il pas appeler l'API directement ?</h3>
+      <p>Parce que l'API s'authentifie avec votre <code>client_secret</code>, qui donnerait à n'importe qui tous les droits de votre application.
+        Le navigateur ne reçoit que des jetons courts, limités à une salle, un rôle et quelques minutes.</p>
+      <h3>Le jeton court expire pendant un appel : que se passe-t-il ?</h3>
+      <p>Rien : il sert seulement à ouvrir les connexions. Une connexion établie continue. Il faut un nouveau jeton uniquement pour se reconnecter.</p>
+      <h3>Comment faire fonctionner la vidéo derrière un réseau d'entreprise ?</h3>
+      <p>WebRTC a besoin de joindre le serveur vidéo en UDP (ou TCP selon sa configuration). Si les flux ne passent pas, contactez l'administrateur
+        de la plateforme : c'est un réglage du serveur vidéo, pas de votre application.</p>
+      <h3>Puis-je utiliser ces services dans une application mobile ?</h3>
+      <p>Oui. WHIP et WHEP restent deux requêtes HTTP avec une offre et une réponse SDP ; le canal temps réel est un WebSocket ordinaire.
+        Bibliothèques courantes : <code>flutter_webrtc</code>, <code>react-native-webrtc</code>, WebRTC natif Android / iOS. Pour les appels entrants : FCM (Android), PushKit + CallKit (iOS).</p>
+      <h3>Que se passe-t-il si mon application est supprimée par l'administrateur ?</h3>
+      <p>Ses identifiants cessent de fonctionner, ses directs, conférences et appels en cours sont coupés et les canaux temps réel se ferment
+        (<code>application_supprimee</code>). Ses données sont archivées côté plateforme.</p>
+
+      <h2>Glossaire</h2>
+      <table>
+        <thead><tr><th>Terme</th><th>Définition</th></tr></thead>
+        <tbody>
+          <tr><td>Jeton d'accès</td><td>Jeton OAuth2 de votre back-end (client credentials), envoyé à l'API REST</td></tr>
+          <tr><td>Jeton court</td><td>Jeton de quelques minutes pour un utilisateur, une salle et un rôle, envoyé au canal temps réel et au serveur vidéo</td></tr>
+          <tr><td>WHIP</td><td>WebRTC-HTTP Ingestion Protocol : envoyer un flux par un <code>POST</code> d'offre SDP</td></tr>
+          <tr><td>WHEP</td><td>WebRTC-HTTP Egress Protocol : recevoir un flux par un <code>POST</code> d'offre SDP</td></tr>
+          <tr><td>Segment</td><td>Identifiant d'un utilisateur dans une conférence ou un appel (empreinte de son identifiant), visible des autres à la place de l'identifiant</td></tr>
+          <tr><td>Tenant</td><td>Votre application sur la plateforme (<code>tenantId</code> dans les webhooks)</td></tr>
+          <tr><td>MediaMTX</td><td>Le serveur vidéo de la plateforme, qui reçoit et redistribue les flux WebRTC</td></tr>
+        </tbody>
+      </table>
+    </main>
+    <aside class="toc" id="toc"></aside>
+  </div>
+  <footer id="site-footer"></footer>
+  <script src="assets/js/site.js"></script>
+</body>
+</html>

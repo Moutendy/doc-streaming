@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Conférences / cours — Streaming Platform Docs</title>
+  <meta name="description" content="Intégrer les conférences et cours en ligne (animateur, main levée, prise de parole) dans une application Angular + Spring Boot." />
+  <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="assets/css/style.css" />
+</head>
+<body data-page="conferences">
+  <header id="site-header"></header>
+  <div class="layout">
+    <nav class="sidebar" id="sidebar"></nav>
+    <main class="content">
+      <div class="breadcrumb"><a href="index.html">Accueil</a> › Services › Conférences / cours</div>
+      <div class="page-hero">
+        <div class="service-icon ic-violet" data-icon="conference"></div>
+        <h1>Conférences / cours</h1>
+        <p>Un animateur diffuse et distribue la parole. Les participants regardent, lèvent la main, et diffusent à leur tour
+          quand l'animateur les y autorise. Votre back-end voit à tout moment qui est connecté.</p>
+        <div class="meta"><span class="pill violet">Option du package</span><span class="pill info">Quotas : conférences, participants, intervenants</span></div>
+      </div>
+
+      <div class="callout info"><p>Prérequis : <a href="demarrage.html">configuration du back-end</a>, et côté Angular
+        <a href="demarrage.html#webrtc"><code>webrtc.ts</code></a> et <a href="demarrage.html#canal-temps-reel"><code>realtime-channel.ts</code></a>.
+        Le service doit être activé dans votre package (sinon 403).</p></div>
+
+      <h2>Comment ça marche</h2>
+      <ol class="sequence">
+        <li><span class="who srv">Spring Boot</span> crée la conférence : <code>POST /api/v1/conferences</code>.</li>
+        <li><span class="who srv">Spring Boot</span> délivre un jeton <code>host</code> à l'animateur, <code>participant</code> aux autres : <code>POST /api/v1/conferences/{id}/tokens</code>. Chaque jeton porte un <strong>segment</strong>, l'identifiant de l'utilisateur dans la salle.</li>
+        <li><span class="who ng">Angular</span> ouvre le canal <code>wsUrl</code> : il reçoit <code>bienvenue</code>, puis un message <code>etat</code> (liste des présents) à chaque changement.</li>
+        <li><span class="who ng">Angular</span> de l'animateur diffuse en <strong>WHIP</strong>. Un participant lève la main ; l'animateur lui donne la parole ; le participant diffuse à son tour.</li>
+        <li><span class="who ng">Angular</span> de chacun regarde en <strong>WHEP</strong> tous ceux qui diffusent (<code>diffuse: true</code> dans <code>etat</code>).</li>
+        <li><span class="who srv">Spring Boot</span> termine la conférence : connexions fermées, diffusions coupées, webhook <code>conference.ended</code>.</li>
+      </ol>
+
+      <h2>Référence de l'API</h2>
+      <table>
+        <thead><tr><th>Méthode et route</th><th>Corps</th><th>Réponse</th></tr></thead>
+        <tbody>
+          <tr><td><code>POST /api/v1/conferences</code></td><td><code>{"titre":"Formation Excel — séance 3","referenceExterne":"cours-excel-s3"}</code></td><td>201, la conférence</td></tr>
+          <tr><td><code>GET /api/v1/conferences</code></td><td>—</td><td>Vos conférences, la plus récente d'abord</td></tr>
+          <tr><td><code>GET /api/v1/conferences/{id}</code></td><td>—</td><td><code>id</code>, <code>titre</code>, <code>referenceExterne</code>, <code>statut</code>, <code>pathPrefix</code>, <code>participants</code>, <code>intervenants</code>, <code>createdAt</code>, <code>demarreLe</code>, <code>termineLe</code></td></tr>
+          <tr><td><code>GET /api/v1/conferences/{id}/participants</code></td><td>—</td><td>Participants connectés (voir ci-dessous)</td></tr>
+          <tr><td><code>POST /api/v1/conferences/{id}/tokens</code></td><td><code>{"userId":"formateur-7","role":"host","name":"Awa Diallo","ttlSeconds":300}</code></td><td><code>token</code>, <code>expiresAt</code>, <code>role</code>, <code>conferenceId</code>, <code>segment</code>, <code>wsUrl</code>, <code>whipUrl</code>, <code>whepBaseUrl</code></td></tr>
+          <tr><td><code>POST /api/v1/conferences/{id}/end</code></td><td>—</td><td>La conférence terminée</td></tr>
+          <tr><td><code>DELETE /api/v1/conferences/{id}/participants/{userId}</code></td><td>—</td><td>Exclut l'utilisateur : connexion fermée, nouveaux jetons refusés pour cette conférence</td></tr>
+        </tbody>
+      </table>
+
+      <h3>Participants connectés</h3>
+      <table>
+        <thead><tr><th>Champ</th><th>Sens</th></tr></thead>
+        <tbody>
+          <tr><td><code>userId</code></td><td>Identifiant dans votre application (donné à votre serveur seulement, jamais aux autres participants)</td></tr>
+          <tr><td><code>name</code></td><td>Nom affiché</td></tr>
+          <tr><td><code>role</code></td><td><code>host</code> ou <code>participant</code></td></tr>
+          <tr><td><code>segment</code></td><td>Identifiant dans la salle et dans le chemin vidéo</td></tr>
+          <tr><td><code>handRaised</code>, <code>handRaisedAt</code></td><td>Main levée, et depuis quand (file d'attente)</td></tr>
+          <tr><td><code>canSpeak</code></td><td>A la parole (toujours vrai pour l'animateur)</td></tr>
+          <tr><td><code>broadcasting</code></td><td>Diffuse en ce moment</td></tr>
+          <tr><td><code>connectedAt</code></td><td>Première connexion au canal</td></tr>
+        </tbody>
+      </table>
+      <p>Ordre : animateurs, puis mains levées de la plus ancienne à la plus récente, puis les autres.</p>
+
+      <h3>Canal temps réel</h3>
+      <table>
+        <thead><tr><th>Qui</th><th>Message</th><th>Effet</th></tr></thead>
+        <tbody>
+          <tr><td>tous → serveur</td><td><code>{"type":"auth","token":"…"}</code></td><td>Premier message, dans les 10 s</td></tr>
+          <tr><td>participant</td><td><code>{"type":"lever_main"}</code> / <code>{"type":"baisser_main"}</code></td><td>File d'attente de l'animateur</td></tr>
+          <tr><td>participant</td><td><code>{"type":"rendre_parole"}</code></td><td>Rend la parole ; sa diffusion est coupée</td></tr>
+          <tr><td>animateur</td><td><code>{"type":"donner_parole","segment":"p…"}</code></td><td>Donne la parole (refusé au-delà du quota d'intervenants)</td></tr>
+          <tr><td>animateur</td><td><code>{"type":"retirer_parole","segment":"p…"}</code></td><td>Retire la parole ; diffusion coupée</td></tr>
+          <tr><td>tous</td><td><code>{"type":"ping"}</code></td><td>Réponse <code>pong</code></td></tr>
+          <tr><td>serveur → tous</td><td><code>bienvenue</code></td><td><code>conferenceId</code>, <code>segment</code>, <code>role</code>, <code>maxIntervenants</code></td></tr>
+          <tr><td>serveur → tous</td><td><code>etat</code></td><td><code>participants</code> : <code>segment</code>, <code>nom</code>, <code>role</code>, <code>mainLevee</code>, <code>parole</code>, <code>diffuse</code></td></tr>
+          <tr><td>serveur → un</td><td><code>erreur</code></td><td><code>message</code> : action refusée, connexion gardée</td></tr>
+          <tr><td>serveur → un</td><td><code>fin</code></td><td><code>raison</code> (<code>conference_terminee</code>, <code>expulse</code>, <code>complet</code>, <code>jeton_refuse</code>…) puis fermeture</td></tr>
+        </tbody>
+      </table>
+
+      <h2>Back-end Spring Boot</h2>
+      <h3>Modèle et client</h3>
+      <script type="text/plain" class="code" data-lang="java" data-file="streaming/conference/ConferenceModels.java">
+        package com.example.streaming.conference;
+
+        import java.time.Instant;
+        import java.time.LocalDateTime;
+        import java.util.UUID;
+
+        public final class ConferenceModels {
+            private ConferenceModels() {
+            }
+
+            public record CreateConference(String titre, String referenceExterne) {
+            }
+
+            /** statut : CREATED, LIVE ou ENDED. intervenants : null si le serveur vidéo n'a pas encore été relevé. */
+            public record Conference(UUID id, String titre, String referenceExterne, String statut, String pathPrefix,
+                                     int participants, Integer intervenants,
+                                     LocalDateTime createdAt, LocalDateTime demarreLe, LocalDateTime termineLe) {
+            }
+
+            public record Participant(String userId, String name, String role, String segment,
+                                      boolean handRaised, Instant handRaisedAt, boolean canSpeak, boolean broadcasting,
+                                      Instant connectedAt) {
+            }
+
+            /** role : "host" (animateur) ou "participant". */
+            public record TokenRequest(String userId, String role, String name, Integer ttlSeconds) {
+            }
+
+            public record ConferenceToken(String token, Instant expiresAt, String role, UUID conferenceId, String segment,
+                                          String wsUrl, String whipUrl, String whepBaseUrl) {
+            }
+        }
+      </script>
+      <script type="text/plain" class="code" data-lang="java" data-file="streaming/conference/ConferenceClient.java">
+        package com.example.streaming.conference;
+
+        import com.example.streaming.conference.ConferenceModels.*;
+        import org.springframework.core.ParameterizedTypeReference;
+        import org.springframework.stereotype.Service;
+        import org.springframework.web.client.RestClient;
+
+        import java.util.List;
+        import java.util.UUID;
+
+        @Service
+        public class ConferenceClient {
+
+            private final RestClient api;
+
+            public ConferenceClient(RestClient streamingRestClient) {
+                this.api = streamingRestClient;
+            }
+
+            public Conference create(String titre, String referenceExterne) {
+                return api.post().uri("/conferences").body(new CreateConference(titre, referenceExterne))
+                        .retrieve().body(Conference.class);
+            }
+
+            public List<Conference> list() {
+                return api.get().uri("/conferences").retrieve().body(new ParameterizedTypeReference<>() { });
+            }
+
+            public Conference get(UUID id) {
+                return api.get().uri("/conferences/{id}", id).retrieve().body(Conference.class);
+            }
+
+            public List<Participant> participants(UUID id) {
+                return api.get().uri("/conferences/{id}/participants", id).retrieve()
+                        .body(new ParameterizedTypeReference<>() { });
+            }
+
+            public ConferenceToken token(UUID id, String userId, String name, String role) {
+                return api.post().uri("/conferences/{id}/tokens", id)
+                        .body(new TokenRequest(userId, role, name, 300))
+                        .retrieve().body(ConferenceToken.class);
+            }
+
+            public Conference end(UUID id) {
+                return api.post().uri("/conferences/{id}/end", id).retrieve().body(Conference.class);
+            }
+
+            public void remove(UUID id, String userId) {
+                api.delete().uri("/conferences/{id}/participants/{userId}", id, userId).retrieve().toBodilessEntity();
+            }
+        }
+      </script>
+
+      <h3>Vos routes pour Angular</h3>
+      <p>Le point clé : <strong>le rôle <code>host</code> est décidé par votre serveur</strong>. Ici, le formateur du cours est animateur, tout autre inscrit est participant.</p>
+      <script type="text/plain" class="code" data-lang="java" data-file="web/ConferenceController.java">
+        package com.example.web;
+
+        import com.example.security.CurrentUser;
+        import com.example.streaming.conference.ConferenceClient;
+        import com.example.streaming.conference.ConferenceModels.*;
+        import org.springframework.http.CacheControl;
+        import org.springframework.http.HttpStatus;
+        import org.springframework.http.ResponseEntity;
+        import org.springframework.security.access.prepost.PreAuthorize;
+        import org.springframework.web.bind.annotation.*;
+
+        import java.util.List;
+        import java.util.UUID;
+
+        @RestController
+        @RequestMapping("/api/conferences")
+        public class ConferenceController {
+
+            private final ConferenceClient conferences;
+            private final CurrentUser user;
+
+            public ConferenceController(ConferenceClient conferences, CurrentUser user) {
+                this.conferences = conferences;
+                this.user = user;
+            }
+
+            record CreateRequest(String title, String courseId) {
+            }
+
+            @PostMapping
+            @PreAuthorize("hasRole('TEACHER')")
+            @ResponseStatus(HttpStatus.CREATED)
+            public Conference create(@RequestBody CreateRequest req) {
+                return conferences.create(req.title(), req.courseId());
+            }
+
+            @GetMapping("/{id}")
+            public Conference get(@PathVariable UUID id) {
+                return conferences.get(id);
+            }
+
+            /** Jeton pour entrer dans la salle : animateur ou participant selon VOS règles. */
+            @PostMapping("/{id}/join")
+            public ResponseEntity<ConferenceToken> join(@PathVariable UUID id) {
+                // À remplacer par votre vérification : l'utilisateur est-il inscrit à ce cours ? en est-il le formateur ?
+                String role = user.hasRole("TEACHER") ? "host" : "participant";
+                return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                        .body(conferences.token(id, user.id(), user.name(), role));
+            }
+
+            /** Liste nominative : réservée à l'animateur (elle contient les identifiants de vos utilisateurs). */
+            @GetMapping("/{id}/participants")
+            @PreAuthorize("hasRole('TEACHER')")
+            public List<Participant> participants(@PathVariable UUID id) {
+                return conferences.participants(id);
+            }
+
+            @PostMapping("/{id}/end")
+            @PreAuthorize("hasRole('TEACHER')")
+            public Conference end(@PathVariable UUID id) {
+                return conferences.end(id);
+            }
+
+            @DeleteMapping("/{id}/participants/{userId}")
+            @PreAuthorize("hasRole('TEACHER')")
+            public void remove(@PathVariable UUID id, @PathVariable String userId) {
+                conferences.remove(id, userId);
+            }
+        }
+      </script>
+      <div class="callout tip"><p><strong>Feuille de présence :</strong> appelez <code>GET …/participants</code> périodiquement (par exemple toutes les minutes avec
+        <code>@Scheduled</code>) pendant la séance et enregistrez qui était connecté. La liste est en mémoire côté plateforme : elle reflète les connexions <em>actuelles</em>.</p></div>
+
+      <h2>Front Angular</h2>
+      <h3>Service</h3>
+      <script type="text/plain" class="code" data-lang="ts" data-file="src/app/streaming/conference.service.ts">
+        import { HttpClient } from '@angular/common/http';
+        import { Injectable, inject } from '@angular/core';
+        import { firstValueFrom } from 'rxjs';
+
+        export interface ConferenceToken {
+          token: string;
+          expiresAt: string;
+          role: 'host' | 'participant';
+          conferenceId: string;
+          segment: string;
+          wsUrl: string;
+          whipUrl: string;
+          whepBaseUrl: string;
+        }
+
+        /** Un présent, tel que le canal temps réel le décrit (sans identifiant externe). */
+        export interface Presence {
+          segment: string;
+          nom: string;
+          role: 'host' | 'participant';
+          mainLevee: boolean;
+          parole: boolean;
+          diffuse: boolean;
+        }
+
+        export type ConferenceEvent =
+          | { type: 'bienvenue'; conferenceId: string; segment: string; role: 'host' | 'participant'; maxIntervenants: number }
+          | { type: 'etat'; participants: Presence[] }
+          | { type: 'erreur'; message: string }
+          | { type: 'fin'; raison: string }
+          | { type: 'pong' };
+
+        @Injectable({ providedIn: 'root' })
+        export class ConferenceService {
+          private readonly http = inject(HttpClient);
+
+          join = (id: string) => firstValueFrom(this.http.post<ConferenceToken>(`/api/conferences/${id}/join`, null));
+          end = (id: string) => firstValueFrom(this.http.post(`/api/conferences/${id}/end`, null));
+        }
+      </script>
+
+      <h3>La salle de conférence</h3>
+      <p>Le composant ouvre le canal, diffuse quand il en a le droit et regarde chaque intervenant. Les flux sont recalculés à chaque message <code>etat</code>.</p>
+      <div class="tabs">
+        <section data-tab="Composant">
+          <script type="text/plain" class="code" data-lang="ts" data-file="src/app/conference/conference-room.component.ts">
+            import { Component, OnDestroy, OnInit, computed, inject, input, signal } from '@angular/core';
+            import { ConferenceEvent, ConferenceService, ConferenceToken, Presence } from '../streaming/conference.service';
+            import { RealtimeChannel } from '../streaming/realtime-channel';
+            import { MediaSession, whep, whip } from '../streaming/webrtc';
+            import { MediaStreamDirective } from '../streaming/media-stream.directive';
+
+            @Component({
+              selector: 'app-conference-room',
+              imports: [MediaStreamDirective],
+              templateUrl: './conference-room.component.html',
+              styleUrl: './conference-room.component.css',
+            })
+            export class ConferenceRoomComponent implements OnInit, OnDestroy {
+              readonly conferenceId = input.required<string>();
+              private readonly api = inject(ConferenceService);
+
+              protected readonly me = signal<ConferenceToken | null>(null);
+              protected readonly presents = signal<Presence[]>([]);
+              protected readonly streams = signal<Record<string, MediaStream | undefined>>({});
+              protected readonly localStream = signal<MediaStream | null>(null);
+              protected readonly message = signal('');
+              protected readonly ended = signal<string | null>(null);
+
+              protected readonly isHost = computed(() => this.me()?.role === 'host');
+              protected readonly myself = computed(() => this.presents().find((p) => p.segment === this.me()?.segment));
+              protected readonly speakers = computed(() => this.presents().filter((p) => p.diffuse && p.segment !== this.me()?.segment));
+              protected readonly raisedHands = computed(() => this.presents().filter((p) => p.mainLevee));
+
+              private channel?: RealtimeChannel<ConferenceEvent>;
+              private publishing?: MediaSession;
+              private readonly watching = new Map<string, MediaSession>();
+
+              async ngOnInit(): Promise<void> {
+                const token = await this.api.join(this.conferenceId());
+                this.me.set(token);
+                // La présence sur le canal est exigée AVANT WHIP / WHEP
+                this.channel = new RealtimeChannel<ConferenceEvent>(token.wsUrl, token.token, (m) => this.onEvent(m));
+              }
+
+              private onEvent(m: ConferenceEvent): void {
+                switch (m.type) {
+                  case 'bienvenue':
+                    if (m.role === 'host') void this.startPublishing(); // l'animateur diffuse dès son arrivée
+                    break;
+                  case 'etat':
+                    this.presents.set(m.participants);
+                    this.syncPublishing();
+                    this.syncWatching();
+                    break;
+                  case 'erreur':
+                    this.message.set(m.message);
+                    break;
+                  case 'fin':
+                    this.ended.set(m.raison);
+                    this.cleanup();
+                    break;
+                }
+              }
+
+              /** Participant : diffuse quand il reçoit la parole, s'arrête quand il la perd. */
+              private syncPublishing(): void {
+                if (this.isHost()) return;
+                const canSpeak = this.myself()?.parole ?? false;
+                if (canSpeak && !this.publishing) void this.startPublishing();
+                if (!canSpeak && this.publishing) this.stopPublishing();
+              }
+
+              /** Ouvre un WHEP par intervenant, ferme ceux qui ne diffusent plus. */
+              private syncWatching(): void {
+                const token = this.me()!;
+                const actifs = new Set(this.speakers().map((p) => p.segment));
+                for (const [segment, session] of this.watching) {
+                  if (!actifs.has(segment)) {
+                    session.stop();
+                    this.watching.delete(segment);
+                    this.streams.update(({ [segment]: _, ...reste }) => reste);
+                  }
+                }
+                for (const segment of actifs) {
+                  if (this.watching.has(segment)) continue;
+                  const url = `${token.whepBaseUrl}${segment}/whep`;
+                  whep(url, token.token, (s) => this.streams.update((all) => ({ ...all, [segment]: s })))
+                    .then((session) => this.watching.set(segment, session))
+                    .catch(() => { /* il vient peut-être d'arrêter : le prochain « etat » corrigera */ });
+                }
+              }
+
+              private async startPublishing(): Promise<void> {
+                try {
+                  const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+                  this.localStream.set(stream);
+                  this.publishing = await whip(stream, this.me()!.whipUrl, this.me()!.token);
+                } catch (e) {
+                  this.stopPublishing();
+                  this.message.set(e instanceof Error ? e.message : 'Diffusion impossible');
+                }
+              }
+
+              private stopPublishing(): void {
+                this.publishing?.stop();
+                this.publishing = undefined;
+                this.localStream()?.getTracks().forEach((t) => t.stop());
+                this.localStream.set(null);
+              }
+
+              // ---- Actions ----
+              raiseHand(up: boolean) { this.channel?.send({ type: up ? 'lever_main' : 'baisser_main' }); }
+              giveFloor(segment: string) { this.channel?.send({ type: 'donner_parole', segment }); }
+              takeFloor(segment: string) { this.channel?.send({ type: 'retirer_parole', segment }); }
+              yieldFloor() { this.channel?.send({ type: 'rendre_parole' }); }
+              async endConference() { await this.api.end(this.conferenceId()); }
+
+              private cleanup(): void {
+                this.stopPublishing();
+                this.watching.forEach((s) => s.stop());
+                this.watching.clear();
+                this.streams.set({});
+                this.channel?.close();
+              }
+
+              ngOnDestroy(): void {
+                this.cleanup();
+              }
+            }
+          </script>
+        </section>
+        <section data-tab="Template">
+          <script type="text/plain" class="code" data-lang="html" data-file="src/app/conference/conference-room.component.html">
+            @if (ended(); as raison) {
+              <p class="ended">La séance est terminée ({{ raison }}).</p>
+            } @else {
+              <div class="room">
+                <section class="stage">
+                  @if (localStream()) {
+                    <figure class="tile me">
+                      <video [srcObject]="localStream()" autoplay playsinline muted></video>
+                      <figcaption>Vous</figcaption>
+                    </figure>
+                  }
+                  @for (p of speakers(); track p.segment) {
+                    <figure class="tile">
+                      <video [srcObject]="streams()[p.segment] ?? null" autoplay playsinline></video>
+                      <figcaption>{{ p.nom }} @if (p.role === 'host') { · animateur }</figcaption>
+                    </figure>
+                  }
+                </section>
+
+                <aside class="people">
+                  <h3>Participants ({{ presents().length }})</h3>
+                  @if (isHost() && raisedHands().length) {
+                    <h4>Mains levées</h4>
+                    @for (p of raisedHands(); track p.segment) {
+                      <div class="person">✋ {{ p.nom }} <button (click)="giveFloor(p.segment)">Donner la parole</button></div>
+                    }
+                  }
+                  @for (p of presents(); track p.segment) {
+                    <div class="person">
+                      {{ p.nom }}
+                      @if (p.parole && p.role !== 'host') {
+                        <span class="badge">🎙 a la parole</span>
+                        @if (isHost()) { <button (click)="takeFloor(p.segment)">Retirer</button> }
+                      }
+                    </div>
+                  }
+                </aside>
+              </div>
+
+              <footer class="controls">
+                @if (isHost()) {
+                  <button class="danger" (click)="endConference()">Terminer la séance</button>
+                } @else if (myself()?.parole) {
+                  <button (click)="yieldFloor()">Rendre la parole</button>
+                } @else {
+                  <button (click)="raiseHand(!myself()?.mainLevee)">{{ myself()?.mainLevee ? 'Baisser la main' : '✋ Lever la main' }}</button>
+                }
+                @if (message()) { <span class="error">{{ message() }}</span> }
+              </footer>
+            }
+          </script>
+        </section>
+        <section data-tab="CSS">
+          <script type="text/plain" class="code" data-lang="css" data-file="src/app/conference/conference-room.component.css">
+            .room { display: grid; grid-template-columns: 1fr 280px; gap: 16px; }
+            .stage { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+            .tile { margin: 0; position: relative; border-radius: 14px; overflow: hidden; background: #0f1430; aspect-ratio: 16 / 9; }
+            .tile video { width: 100%; height: 100%; object-fit: cover; }
+            .tile figcaption { position: absolute; left: 10px; bottom: 8px; color: #fff; font-size: .85rem; text-shadow: 0 1px 3px #000; }
+            .people { border-left: 1px solid #e5e7eb; padding-left: 16px; }
+            .person { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
+            .controls { display: flex; gap: 12px; align-items: center; margin-top: 16px; }
+          </script>
+        </section>
+      </div>
+
+      <h2>Règles à connaître</h2>
+      <div class="cards-2">
+        <div class="mini-card"><h4>Canal avant vidéo</h4><p>Ouvrez le WebSocket avant WHIP / WHEP : la plateforme vérifie la présence dans la salle à chaque connexion vidéo.</p></div>
+        <div class="mini-card"><h4>Parole</h4><p>Un participant ne peut diffuser qu'avec la parole. Retirer la parole coupe sa diffusion immédiatement.</p></div>
+        <div class="mini-card"><h4>Intervenants</h4><p>Au plus <code>maxIntervenants</code> diffusent en même temps, animateur compris ; une place lui est toujours réservée.</p></div>
+        <div class="mini-card"><h4>Salle pleine</h4><p>Au-delà de <code>maxParticipants</code>, un nouveau participant reçoit <code>fin</code> avec <code>complet</code>. L'animateur entre toujours.</p></div>
+      </div>
+      <p>Les conférences ne comptent pas dans les quotas des directs, et inversement. Le début et la fin de séance arrivent aussi par
+        <a href="webhooks.html">webhook</a> (<code>conference.started</code>, <code>conference.ended</code>).</p>
+    </main>
+    <aside class="toc" id="toc"></aside>
+  </div>
+  <footer id="site-footer"></footer>
+  <script src="assets/js/site.js"></script>
+</body>
+</html>

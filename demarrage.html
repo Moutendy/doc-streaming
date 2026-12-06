@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Installation et concepts — Streaming Platform Docs</title>
+  <meta name="description" content="Configurer un back-end Spring Boot et un front Angular pour utiliser la plateforme de streaming : OAuth2, jetons courts, WebRTC, canaux temps réel." />
+  <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="assets/css/style.css" />
+</head>
+<body data-page="demarrage">
+  <header id="site-header"></header>
+  <div class="layout">
+    <nav class="sidebar" id="sidebar"></nav>
+    <main class="content">
+      <div class="breadcrumb"><a href="index.html">Accueil</a> › Installation et concepts</div>
+      <div class="page-hero">
+        <div class="service-icon ic-teal" data-icon="book"></div>
+        <h1>Installation et concepts</h1>
+        <p>Ce qu'il faut mettre en place une seule fois, avant d'intégrer le premier service : la connexion de votre
+          back-end Spring Boot à l'API, et deux briques Angular réutilisées par tous les services.</p>
+        <div class="meta"><span class="pill info">≈ 15 minutes</span><span class="pill ok">Spring Boot 3.4+</span><span class="pill violet">Angular 17+</span></div>
+      </div>
+
+      <h2>Ce dont vous avez besoin</h2>
+      <p>L'administrateur de la plateforme crée votre application dans sa console et active les services de votre package.
+        Il vous transmet, <strong>une seule fois</strong>, ces informations :</p>
+      <table>
+        <thead><tr><th>Information</th><th>Exemple</th><th>Où la mettre</th></tr></thead>
+        <tbody>
+          <tr><td>URL de l'API</td><td><code>https://api.example.com</code></td><td>Configuration du back-end</td></tr>
+          <tr><td>URL de jeton (Keycloak)</td><td><code>https://auth.example.com/realms/streaming/protocol/openid-connect/token</code></td><td>Configuration du back-end</td></tr>
+          <tr><td><code>client_id</code></td><td><code>tier-mon-app-1a2b3c</code></td><td>Configuration du back-end</td></tr>
+          <tr><td><code>client_secret</code></td><td><em>secret</em></td><td>Variable d'environnement ou coffre du back-end</td></tr>
+          <tr><td>Clé de webhook</td><td><code>whsec_…</code></td><td>Variable d'environnement ou coffre du back-end</td></tr>
+        </tbody>
+      </table>
+      <div class="callout danger">
+        <p><strong>Le <code>client_secret</code> et la clé de webhook ne quittent jamais votre serveur.</strong> Jamais dans le code Angular,
+          une application mobile, un dépôt Git ou un journal. S'ils ont pu être exposés, demandez leur renouvellement à l'administrateur.</p>
+      </div>
+      <p>Les URL de ce site (<code>api.example.com</code>, <code>auth.example.com</code>) sont des exemples : remplacez-les par celles que vous avez reçues.</p>
+
+      <h2 id="architecture">Architecture</h2>
+      <p>Quatre acteurs, et une règle simple : <strong>le navigateur ne parle jamais directement à l'API REST</strong>. Il passe par votre back-end.</p>
+      <div class="flow">
+        <div class="flow-node"><div class="service-icon ic-pink" data-icon="rocket"></div><b>Angular</b><span>votre front</span></div>
+        <div class="flow-node"><div class="service-icon ic-teal" data-icon="shield"></div><b>Spring Boot</b><span>votre back-end</span></div>
+        <div class="flow-node"><div class="service-icon ic-violet" data-icon="logo"></div><b>API plateforme</b><span>REST + temps réel</span></div>
+        <div class="flow-node"><div class="service-icon ic-blue" data-icon="live"></div><b>Serveur vidéo</b><span>MediaMTX (WebRTC)</span></div>
+      </div>
+      <ol class="sequence">
+        <li><span class="who srv">Spring Boot</span> obtient un <strong>jeton d'accès</strong> auprès de Keycloak (OAuth2 <em>client credentials</em>) et l'envoie en <code>Authorization: Bearer …</code> sur toutes les routes <code>/api/v1/…</code>. Spring Security le renouvelle tout seul.</li>
+        <li><span class="who srv">Spring Boot</span> appelle l'<strong>API REST</strong> : créer un direct, une conférence, un appel ou une conversation, et demander un <strong>jeton court</strong> pour l'utilisateur connecté chez vous.</li>
+        <li><span class="who ng">Angular</span> reçoit ce jeton court de votre back-end et ouvre le <strong>canal temps réel</strong> (WebSocket) du service. Premier message : <code>{"type":"auth","token":"…"}</code>, dans les 10 secondes.</li>
+        <li><span class="who ng">Angular</span> envoie sa caméra et son micro en <strong>WHIP</strong> et reçoit les autres en <strong>WHEP</strong>, avec le même jeton en <code>Authorization: Bearer</code>. <span class="who mtx">MediaMTX</span> demande à la plateforme si ce jeton a le droit, à chaque connexion.</li>
+        <li><span class="who pf">Plateforme</span> prévient votre back-end par <strong>webhook</strong> signé (début de direct, appel qui sonne, nouveau message…).</li>
+      </ol>
+
+      <h3>Les jetons courts</h3>
+      <p>Un jeton court est délivré par l'API à votre back-end, pour <strong>un</strong> utilisateur, <strong>une</strong> salle et <strong>un</strong> rôle. Votre back-end le transmet au navigateur.</p>
+      <table>
+        <thead><tr><th>Service</th><th>Route qui le délivre</th><th>Rôles</th><th>Ouvre</th></tr></thead>
+        <tbody>
+          <tr><td>Direct</td><td><code>POST /api/v1/tokens</code></td><td><code>publisher</code>, <code>viewer</code></td><td>WHIP (diffuser) ou WHEP (regarder)</td></tr>
+          <tr><td>Conférence</td><td><code>POST /api/v1/conferences/{id}/tokens</code></td><td><code>host</code>, <code>participant</code></td><td>Canal conférence + WHIP / WHEP</td></tr>
+          <tr><td>Appel</td><td><code>POST /api/v1/calls</code> et <code>POST /api/v1/calls/{id}/tokens</code></td><td><code>caller</code>, <code>callee</code></td><td>Canal appels + WHIP / WHEP</td></tr>
+          <tr><td>Messages</td><td><code>POST /api/v1/messaging/tokens</code></td><td><code>user</code></td><td>Canal messages (aucun accès vidéo)</td></tr>
+        </tbody>
+      </table>
+      <ul>
+        <li>Durée de vie : 5 minutes par défaut (<code>ttlSeconds</code>, de 30 s à 15 minutes au plus). Il sert à <em>ouvrir</em> une connexion : une connexion déjà ouverte continue après son expiration.</li>
+        <li>Un jeton d'un service est refusé par les autres : un jeton de messagerie n'ouvre aucune vidéo.</li>
+        <li>Gardez-le en mémoire dans Angular (pas de <code>localStorage</code>) et redemandez-en un à chaque connexion.</li>
+      </ul>
+      <div class="callout warn">
+        <p><strong>C'est votre back-end qui choisit l'identifiant et le rôle</strong>, d'après l'utilisateur connecté chez vous, jamais d'après ce que le navigateur demande.
+          Un élève ne doit pas pouvoir obtenir le rôle <code>host</code>, un client ne doit pas pouvoir se faire passer pour un autre.</p>
+      </div>
+
+      <h2>Back-end Spring Boot</h2>
+      <h3>1. Dépendances</h3>
+      <p>Le starter <em>OAuth2 Client</em> gère l'obtention et le renouvellement du jeton d'accès. Le <code>RestClient</code> de Spring sert à appeler l'API.</p>
+      <script type="text/plain" class="code" data-lang="html" data-file="pom.xml">
+        <dependencies>
+          <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+          </dependency>
+          <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security</artifactId>
+          </dependency>
+          <!-- Jeton d'accès vers la plateforme (client credentials). Spring Boot 4 : spring-boot-starter-security-oauth2-client -->
+          <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-oauth2-client</artifactId>
+          </dependency>
+          <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-validation</artifactId>
+          </dependency>
+        </dependencies>
+      </script>
+
+      <h3>2. Configuration</h3>
+      <p>Les secrets viennent de variables d'environnement : rien de sensible dans le fichier, donc rien dans Git.</p>
+      <script type="text/plain" class="code" data-lang="yaml" data-file="src/main/resources/application.yml">
+        spring:
+          security:
+            oauth2:
+              client:
+                registration:
+                  streaming:                       # nom interne, réutilisé dans le code
+                    provider: streaming
+                    client-id: ${STREAMING_CLIENT_ID}
+                    client-secret: ${STREAMING_CLIENT_SECRET}
+                    authorization-grant-type: client_credentials
+                provider:
+                  streaming:
+                    token-uri: ${STREAMING_TOKEN_URL}
+
+        streaming:
+          api-url: ${STREAMING_API_URL}            # https://api.example.com
+          webhook-secret: ${STREAMING_WEBHOOK_SECRET:}
+      </script>
+      <script type="text/plain" class="code" data-lang="bash" data-file="Variables d'environnement (exemple)">
+        export STREAMING_API_URL=https://api.example.com
+        export STREAMING_TOKEN_URL=https://auth.example.com/realms/streaming/protocol/openid-connect/token
+        export STREAMING_CLIENT_ID=tier-mon-app-1a2b3c
+        export STREAMING_CLIENT_SECRET=...      # depuis votre coffre, jamais commité
+        export STREAMING_WEBHOOK_SECRET=whsec_...
+      </script>
+      <div class="callout tip"><p>Sous IntelliJ, renseignez ces variables dans <em>Run → Edit Configurations → Environment variables</em>.
+        En production : variables du conteneur, Kubernetes Secret, Vault…</p></div>
+
+      <h3>3. Client HTTP authentifié</h3>
+      <p>Un <code>RestClient</code> dédié ajoute le jeton d'accès à chaque requête, et le renouvelle avant expiration.</p>
+      <script type="text/plain" class="code" data-lang="java" data-file="streaming/StreamingProperties.java">
+        package com.example.streaming;
+
+        import org.springframework.boot.context.properties.ConfigurationProperties;
+
+        @ConfigurationProperties("streaming")
+        public record StreamingProperties(String apiUrl, String webhookSecret) {
+        }
+      </script>
+      <script type="text/plain" class="code" data-lang="java" data-file="streaming/StreamingClientConfig.java">
+        package com.example.streaming;
+
+        import org.springframework.boot.context.properties.EnableConfigurationProperties;
+        import org.springframework.context.annotation.Bean;
+        import org.springframework.context.annotation.Configuration;
+        import org.springframework.security.oauth2.client.*;
+        import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
+        import org.springframework.security.oauth2.client.web.client.OAuth2ClientHttpRequestInterceptor;
+        import org.springframework.web.client.RestClient;
+
+        @Configuration
+        @EnableConfigurationProperties(StreamingProperties.class)
+        public class StreamingClientConfig {
+
+            /** Obtient et renouvelle le jeton client_credentials, hors de toute requête utilisateur. */
+            @Bean
+            OAuth2AuthorizedClientManager streamingClientManager(ClientRegistrationRepository registrations,
+                                                                 OAuth2AuthorizedClientService clients) {
+                var manager = new AuthorizedClientServiceOAuth2AuthorizedClientManager(registrations, clients);
+                manager.setAuthorizedClientProvider(
+                        OAuth2AuthorizedClientProviderBuilder.builder().clientCredentials().build());
+                return manager;
+            }
+
+            /** Client de l'API : https://api.example.com/api/v1/... avec Authorization: Bearer automatique. */
+            @Bean
+            RestClient streamingRestClient(RestClient.Builder builder, OAuth2AuthorizedClientManager streamingClientManager,
+                                           StreamingProperties props) {
+                var oauth2 = new OAuth2ClientHttpRequestInterceptor(streamingClientManager);
+                oauth2.setClientRegistrationIdResolver(request -> "streaming");
+                return builder
+                        .baseUrl(props.apiUrl() + "/api/v1")
+                        .requestInterceptor(oauth2)
+                        .build();
+            }
+        }
+      </script>
+      <div class="callout info">
+        <p>Si votre application n'a pas encore de <code>SecurityFilterChain</code>, Spring Boot en crée une par défaut qui active
+          <code>oauth2Login</code> dès qu'un client OAuth2 est configuré. Déclarez la vôtre (connexion de vos utilisateurs, voir plus bas) pour garder la main.</p>
+      </div>
+
+      <h3>4. Vérifier la connexion</h3>
+      <p><code>GET /api/v1/me</code> renvoie votre application et les services actifs de votre package. Faites-le au démarrage : une erreur de configuration se voit tout de suite.</p>
+      <script type="text/plain" class="code" data-lang="java" data-file="streaming/StreamingStartupCheck.java">
+        package com.example.streaming;
+
+        import org.slf4j.Logger;
+        import org.slf4j.LoggerFactory;
+        import org.springframework.boot.ApplicationArguments;
+        import org.springframework.boot.ApplicationRunner;
+        import org.springframework.stereotype.Component;
+        import org.springframework.web.client.RestClient;
+
+        @Component
+        class StreamingStartupCheck implements ApplicationRunner {
+
+            private static final Logger log = LoggerFactory.getLogger(StreamingStartupCheck.class);
+            private final RestClient api;
+
+            StreamingStartupCheck(RestClient streamingRestClient) {
+                this.api = streamingRestClient;
+            }
+
+            record Me(String nom, boolean actif, boolean serviceConference, boolean serviceAppel, boolean serviceMessagerie,
+                      int maxDirects, int maxSpectateurs) {
+            }
+
+            @Override
+            public void run(ApplicationArguments args) {
+                try {
+                    Me me = api.get().uri("/me").retrieve().body(Me.class);
+                    log.info("Plateforme de streaming : application '{}' (active={}, conférences={}, appels={}, messages={})",
+                            me.nom(), me.actif(), me.serviceConference(), me.serviceAppel(), me.serviceMessagerie());
+                } catch (Exception e) {
+                    // Ne jamais journaliser le secret : seulement le message
+                    log.warn("Plateforme de streaming injoignable ou identifiants refusés : {}", e.getMessage());
+                }
+            }
+        }
+      </script>
+      <p>Réponse de <code>GET /api/v1/me</code> :</p>
+      <script type="text/plain" class="code" data-lang="json">
+        {
+          "id": "8f6c2a1e-…",
+          "nom": "Mon application",
+          "clientId": "tier-mon-app-1a2b3c",
+          "actif": true,
+          "maxDirects": 2, "maxSpectateurs": 50,
+          "serviceConference": true, "maxConferences": 1, "maxParticipants": 100, "maxIntervenants": 4,
+          "serviceAppel": true, "maxAppels": 10,
+          "serviceMessagerie": true,
+          "webhookUrl": "https://mon-app.example.com/webhooks/streaming",
+          "createdAt": "2026-12-06T10:00:00"
+        }
+      </script>
+
+      <h3>5. Erreurs de l'API</h3>
+      <p>Transformez les erreurs de l'API en exceptions de votre application, pour renvoyer un message clair à Angular.</p>
+      <script type="text/plain" class="code" data-lang="java" data-file="streaming/StreamingApiException.java">
+        package com.example.streaming;
+
+        import org.springframework.http.HttpStatusCode;
+
+        /** Erreur renvoyée par l'API de la plateforme (403 service non activé, 409 règle métier, 429 quota…). */
+        public class StreamingApiException extends RuntimeException {
+            private final HttpStatusCode status;
+
+            public StreamingApiException(HttpStatusCode status, String message) {
+                super(message);
+                this.status = status;
+            }
+
+            public HttpStatusCode status() {
+                return status;
+            }
+        }
+      </script>
+      <script type="text/plain" class="code" data-lang="java" data-file="Dans StreamingClientConfig : gestion des erreurs">
+        return builder
+                .baseUrl(props.apiUrl() + "/api/v1")
+                .requestInterceptor(oauth2)
+                .defaultStatusHandler(HttpStatusCode::isError, (request, response) -> {
+                    String corps = new String(response.getBody().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                    throw new StreamingApiException(response.getStatusCode(), corps);
+                })
+                .build();
+      </script>
+      <script type="text/plain" class="code" data-lang="java" data-file="web/ApiErrorHandler.java">
+        package com.example.web;
+
+        import com.example.streaming.StreamingApiException;
+        import org.springframework.http.ProblemDetail;
+        import org.springframework.web.bind.annotation.ExceptionHandler;
+        import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+        @RestControllerAdvice
+        class ApiErrorHandler {
+
+            /** 401 de la plateforme = problème de NOS identifiants : ne pas le renvoyer tel quel au navigateur. */
+            @ExceptionHandler(StreamingApiException.class)
+            ProblemDetail streaming(StreamingApiException e) {
+                int code = e.status().value() == 401 ? 502 : e.status().value();
+                return ProblemDetail.forStatusAndDetail(org.springframework.http.HttpStatus.valueOf(code), e.getMessage());
+            }
+        }
+      </script>
+
+      <h3 id="utilisateur-connecte">6. L'utilisateur connecté</h3>
+      <p>Toutes les pages de services utilisent ce petit composant : il donne l'identifiant et le nom de l'utilisateur
+        <strong>connecté chez vous</strong>. Adaptez-le à votre authentification (Keycloak, session, JWT maison…).</p>
+      <script type="text/plain" class="code" data-lang="java" data-file="security/CurrentUser.java">
+        package com.example.security;
+
+        import org.springframework.security.core.Authentication;
+        import org.springframework.security.core.context.SecurityContextHolder;
+        import org.springframework.security.oauth2.jwt.Jwt;
+        import org.springframework.stereotype.Component;
+
+        @Component
+        public class CurrentUser {
+
+            /** Identifiant stable de l'utilisateur dans VOTRE application (200 caractères au plus). */
+            public String id() {
+                Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+                if (auth.getPrincipal() instanceof Jwt jwt) return jwt.getSubject();
+                return auth.getName();
+            }
+
+            /** Nom affiché aux autres (conférence, appel, messagerie). */
+            public String name() {
+                Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+                if (auth.getPrincipal() instanceof Jwt jwt && jwt.getClaimAsString("name") != null) {
+                    return jwt.getClaimAsString("name");
+                }
+                return auth.getName();
+            }
+
+            public boolean hasRole(String role) {
+                return SecurityContextHolder.getContext().getAuthentication().getAuthorities().stream()
+                        .anyMatch(a -> a.getAuthority().equals("ROLE_" + role));
+            }
+        }
+      </script>
+      <p>Exemple de <code>SecurityFilterChain</code> pour un back-end qui reçoit les jetons de vos utilisateurs (resource server) et laisse passer les webhooks :</p>
+      <script type="text/plain" class="code" data-lang="java" data-file="security/SecurityConfig.java">
+        @Bean
+        SecurityFilterChain security(HttpSecurity http) throws Exception {
+            return http
+                    .authorizeHttpRequests(auth -> auth
+                            // Les webhooks sont authentifiés par leur signature HMAC, pas par un utilisateur
+                            .requestMatchers(HttpMethod.POST, "/webhooks/streaming").permitAll()
+                            .requestMatchers("/api/**").authenticated()
+                            .anyRequest().permitAll())
+                    .oauth2ResourceServer(rs -> rs.jwt(Customizer.withDefaults()))
+                    .csrf(csrf -> csrf.ignoringRequestMatchers("/webhooks/streaming"))
+                    .build();
+        }
+      </script>
+
+      <h2>Front Angular</h2>
+      <p>Angular parle uniquement à <strong>votre</strong> back-end (<code>/api/…</code>), avec votre propre authentification.
+        Deux fichiers utilitaires servent ensuite à tous les services.</p>
+
+      <h3>1. Proxy de développement</h3>
+      <p>En développement, <code>ng serve</code> relaie <code>/api</code> vers Spring Boot : pas de souci de CORS.</p>
+      <script type="text/plain" class="code" data-lang="json" data-file="proxy.conf.json">
+        {
+          "/api": { "target": "http://localhost:8080", "secure": false },
+          "/webhooks": { "target": "http://localhost:8080", "secure": false }
+        }
+      </script>
+      <script type="text/plain" class="code" data-lang="bash">
+        ng serve --proxy-config proxy.conf.json
+      </script>
+
+      <h3 id="webrtc">2. WebRTC : WHIP et WHEP</h3>
+      <p>WHIP (envoyer) et WHEP (recevoir) sont de simples <code>POST</code> HTTP d'une offre SDP. Ce fichier, sans dépendance, sert aux directs, aux conférences et aux appels.</p>
+      <script type="text/plain" class="code" data-lang="ts" data-file="src/app/streaming/webrtc.ts">
+        /** Connexion WebRTC ouverte vers le serveur vidéo. */
+        export interface MediaSession {
+          pc: RTCPeerConnection;
+          stop(): void;
+        }
+
+        /** Envoie un flux (caméra, micro, écran) en WHIP. */
+        export async function whip(stream: MediaStream, url: string, token: string): Promise<MediaSession> {
+          const pc = new RTCPeerConnection();
+          stream.getTracks().forEach((t) => pc.addTransceiver(t, { direction: 'sendonly', streams: [stream] }));
+          return negocier(pc, url, token);
+        }
+
+        /** Reçoit un flux en WHEP ; onStream est appelé quand l'image ou le son arrive. */
+        export async function whep(url: string, token: string, onStream: (s: MediaStream) => void): Promise<MediaSession> {
+          const pc = new RTCPeerConnection();
+          pc.addTransceiver('audio', { direction: 'recvonly' });
+          pc.addTransceiver('video', { direction: 'recvonly' });
+          pc.ontrack = (e) => onStream(e.streams[0] ?? new MediaStream([e.track]));
+          return negocier(pc, url, token);
+        }
+
+        async function negocier(pc: RTCPeerConnection, url: string, token: string): Promise<MediaSession> {
+          try {
+            await pc.setLocalDescription(await pc.createOffer());
+            await attendreIce(pc);
+            const res = await fetch(url, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/sdp', Authorization: `Bearer ${token}` },
+              body: pc.localDescription!.sdp,
+            });
+            // 401 : jeton expiré, pas (encore) le droit (appel non décroché, pas la parole…), utilisateur exclu
+            if (res.status !== 201) throw new Error(`Serveur vidéo : HTTP ${res.status}`);
+            await pc.setRemoteDescription({ type: 'answer', sdp: await res.text() });
+            return { pc, stop: () => pc.close() };
+          } catch (e) {
+            pc.close();
+            throw e;
+          }
+        }
+
+        /** Attend la collecte des candidats ICE (3 s au plus) : l'offre part complète en un seul POST. */
+        function attendreIce(pc: RTCPeerConnection): Promise<void> {
+          return new Promise((ok) => {
+            if (pc.iceGatheringState === 'complete') return ok();
+            const fini = () => pc.iceGatheringState === 'complete' && ok();
+            pc.addEventListener('icegatheringstatechange', fini);
+            setTimeout(ok, 3000);
+          });
+        }
+      </script>
+
+      <h3 id="canal-temps-reel">3. Canal temps réel</h3>
+      <p>Conférences, appels et messages ont chacun un WebSocket. Le protocole est le même : <code>auth</code> en premier message,
+        <code>ping</code> régulier, et un message <code>fin</code> avec une raison avant toute fermeture par le serveur.</p>
+      <script type="text/plain" class="code" data-lang="ts" data-file="src/app/streaming/realtime-channel.ts">
+        import { signal } from '@angular/core';
+
+        export type ChannelState = 'connecting' | 'open' | 'closed';
+
+        /**
+         * WebSocket d'un service (conférence, appel, messages).
+         * Le jeton passe dans le premier message, jamais dans l'URL (il finirait dans les journaux d'accès).
+         */
+        export class RealtimeChannel<In extends { type: string } = { type: string; [k: string]: any }> {
+          readonly state = signal<ChannelState>('connecting');
+          /** Raison du dernier message « fin » (conference_terminee, hangup, jeton_refuse…). */
+          readonly endReason = signal<string | null>(null);
+
+          private readonly ws: WebSocket;
+          private ping?: ReturnType<typeof setInterval>;
+
+          constructor(wsUrl: string, token: string, private readonly onMessage: (m: In) => void) {
+            this.ws = new WebSocket(wsUrl);
+            this.ws.onopen = () => {
+              this.ws.send(JSON.stringify({ type: 'auth', token }));
+              this.state.set('open');
+              // Garde la connexion ouverte derrière les proxys et les réseaux mobiles
+              this.ping = setInterval(() => this.send({ type: 'ping' }), 25_000);
+            };
+            this.ws.onmessage = (e) => {
+              const m = JSON.parse(e.data) as In;
+              if (m.type === 'pong') return;
+              if (m.type === 'fin') this.endReason.set((m as any).raison ?? null);
+              this.onMessage(m);
+            };
+            this.ws.onclose = () => {
+              clearInterval(this.ping);
+              this.state.set('closed');
+            };
+          }
+
+          send(message: { type: string; [k: string]: unknown }): void {
+            if (this.ws.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(message));
+          }
+
+          close(): void {
+            clearInterval(this.ping);
+            this.ws.close();
+          }
+        }
+      </script>
+      <div class="callout info">
+        <p>Avec Angular 18+ en mode <em>zoneless</em> (par défaut à partir d'Angular 21), les <code>signal</code> mis à jour dans les callbacks
+          WebSocket et WebRTC rafraîchissent la vue sans rien de plus. Avec Zone.js, cela fonctionne aussi.</p>
+      </div>
+
+      <h3>4. Afficher un flux vidéo</h3>
+      <p>Une petite directive attache un <code>MediaStream</code> à une balise <code>&lt;video&gt;</code>.</p>
+      <script type="text/plain" class="code" data-lang="ts" data-file="src/app/streaming/media-stream.directive.ts">
+        import { Directive, ElementRef, effect, inject, input } from '@angular/core';
+
+        /** <video [srcObject]="stream()" autoplay playsinline></video> */
+        @Directive({ selector: 'video[srcObject], audio[srcObject]' })
+        export class MediaStreamDirective {
+          readonly srcObject = input<MediaStream | null>(null);
+          private readonly el = inject<ElementRef<HTMLMediaElement>>(ElementRef);
+
+          constructor() {
+            effect(() => {
+              this.el.nativeElement.srcObject = this.srcObject();
+            });
+          }
+        }
+      </script>
+
+      <h2>Et ensuite ?</h2>
+      <div class="cards-2">
+        <a class="mini-card" href="directs.html"><h4><span class="pill live">Live</span> Directs</h4><p>Le plus simple : un diffuseur, des spectateurs, pas de canal temps réel.</p></a>
+        <a class="mini-card" href="conferences.html"><h4><span class="pill violet">Visio</span> Conférences</h4><p>Main levée, parole donnée et retirée, plusieurs intervenants.</p></a>
+        <a class="mini-card" href="appels.html"><h4><span class="pill info">1-à-1</span> Appels</h4><p>Sonnerie, décroché, raccroché ; notification push à l'appelé.</p></a>
+        <a class="mini-card" href="messages.html"><h4><span class="pill ok">Chat</span> Messages</h4><p>Texte, vocaux et fichiers, accusés de lecture, « en train d'écrire ».</p></a>
+      </div>
+    </main>
+    <aside class="toc" id="toc"></aside>
+  </div>
+  <footer id="site-footer"></footer>
+  <script src="assets/js/site.js"></script>
+</body>
+</html>

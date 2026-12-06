@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Directs (live) — Streaming Platform Docs</title>
+  <meta name="description" content="Intégrer les directs (un diffuseur, des spectateurs) dans une application Angular + Spring Boot." />
+  <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="assets/css/style.css" />
+</head>
+<body data-page="directs">
+  <header id="site-header"></header>
+  <div class="layout">
+    <nav class="sidebar" id="sidebar"></nav>
+    <main class="content">
+      <div class="breadcrumb"><a href="index.html">Accueil</a> › Services › Directs</div>
+      <div class="page-hero">
+        <div class="service-icon ic-pink" data-icon="live"></div>
+        <h1>Directs (live)</h1>
+        <p>Un utilisateur diffuse sa caméra (ou son écran), les autres regardent. Pas de canal temps réel : un jeton court
+          et une requête WHIP ou WHEP suffisent.</p>
+        <div class="meta"><span class="pill ok">Inclus dans tous les packages</span><span class="pill info">Quotas : directs et spectateurs simultanés</span></div>
+      </div>
+
+      <div class="callout info"><p>Prérequis : la <a href="demarrage.html">configuration du back-end</a> (client <code>streamingRestClient</code>) et le fichier
+        <a href="demarrage.html#webrtc"><code>webrtc.ts</code></a> côté Angular.</p></div>
+
+      <h2>Comment ça marche</h2>
+      <ol class="sequence">
+        <li><span class="who srv">Spring Boot</span> crée le direct : <code>POST /api/v1/lives</code>. Il reçoit son identifiant, son statut <code>CREATED</code> et ses adresses WHIP / WHEP.</li>
+        <li><span class="who srv">Spring Boot</span> demande un jeton <code>publisher</code> pour le diffuseur, ou <code>viewer</code> pour un spectateur : <code>POST /api/v1/tokens</code>.</li>
+        <li><span class="who ng">Angular</span> du diffuseur envoie sa caméra en <strong>WHIP</strong> : le direct passe à <code>LIVE</code> et le webhook <code>live.started</code> part.</li>
+        <li><span class="who ng">Angular</span> des spectateurs reçoit l'image en <strong>WHEP</strong>.</li>
+        <li><span class="who srv">Spring Boot</span> termine le direct (<code>POST /api/v1/lives/{id}/end</code>) : tout le monde est coupé, statut <code>ENDED</code>, webhook <code>live.ended</code>.</li>
+      </ol>
+
+      <h2>Référence de l'API</h2>
+      <table>
+        <thead><tr><th>Méthode et route</th><th>Corps</th><th>Réponse</th></tr></thead>
+        <tbody>
+          <tr><td><code>POST /api/v1/lives</code></td><td><code>{"titre":"Maths — Terminale B","referenceExterne":"classe-tb-2026"}</code></td><td>201, le direct</td></tr>
+          <tr><td><code>GET /api/v1/lives</code></td><td>—</td><td>Vos directs</td></tr>
+          <tr><td><code>GET /api/v1/lives/{id}</code></td><td>—</td><td>Le direct, avec le nombre de spectateurs connectés</td></tr>
+          <tr><td><code>POST /api/v1/tokens</code></td><td><code>{"liveId":"…","userId":"eleve-42","role":"viewer","name":"Awa","ttlSeconds":300}</code></td><td>201, <code>token</code>, <code>expiresAt</code>, <code>role</code>, <code>path</code>, <code>url</code> (WHIP pour <code>publisher</code>, WHEP pour <code>viewer</code>) ; 409 si le direct est terminé</td></tr>
+          <tr><td><code>POST /api/v1/lives/{id}/end</code></td><td>—</td><td>Le direct terminé ; diffuseur et spectateurs coupés</td></tr>
+          <tr><td><code>DELETE /api/v1/lives/{id}/viewers/{userId}</code></td><td>—</td><td><code>{"userId":"…","sessionsCoupees":1}</code> ; ses reconnexions sont refusées, même avec un nouveau jeton</td></tr>
+        </tbody>
+      </table>
+      <p>Un direct contient : <code>id</code>, <code>titre</code>, <code>referenceExterne</code>, <code>statut</code> (<code>CREATED</code>, <code>LIVE</code>, <code>ENDED</code>),
+        <code>path</code>, <code>whipUrl</code>, <code>whepUrl</code>, <code>spectateurs</code> (null si le serveur vidéo ne répond pas), <code>createdAt</code>, <code>demarreLe</code>, <code>termineLe</code>.</p>
+
+      <h2>Back-end Spring Boot</h2>
+      <h3>Modèle et client</h3>
+      <script type="text/plain" class="code" data-lang="java" data-file="streaming/live/LiveModels.java">
+        package com.example.streaming.live;
+
+        import java.time.Instant;
+        import java.time.LocalDateTime;
+        import java.util.UUID;
+
+        public final class LiveModels {
+            private LiveModels() {
+            }
+
+            public record CreateLive(String titre, String referenceExterne) {
+            }
+
+            public record Live(UUID id, String titre, String referenceExterne, String statut, String path,
+                               String whipUrl, String whepUrl, Integer spectateurs,
+                               LocalDateTime createdAt, LocalDateTime demarreLe, LocalDateTime termineLe) {
+            }
+
+            /** role : "publisher" (diffuser) ou "viewer" (regarder). */
+            public record TokenRequest(UUID liveId, String userId, String role, String name, Integer ttlSeconds) {
+            }
+
+            /** url : adresse WHIP (publisher) ou WHEP (viewer) à appeler avec Authorization: Bearer token. */
+            public record LiveToken(String token, Instant expiresAt, String role, String path, String url) {
+            }
+        }
+      </script>
+      <script type="text/plain" class="code" data-lang="java" data-file="streaming/live/LiveClient.java">
+        package com.example.streaming.live;
+
+        import com.example.streaming.live.LiveModels.*;
+        import org.springframework.core.ParameterizedTypeReference;
+        import org.springframework.stereotype.Service;
+        import org.springframework.web.client.RestClient;
+
+        import java.util.List;
+        import java.util.Map;
+        import java.util.UUID;
+
+        /** Appels à l'API des directs de la plateforme. */
+        @Service
+        public class LiveClient {
+
+            private final RestClient api;
+
+            public LiveClient(RestClient streamingRestClient) {
+                this.api = streamingRestClient;
+            }
+
+            public Live create(String titre, String referenceExterne) {
+                return api.post().uri("/lives").body(new CreateLive(titre, referenceExterne)).retrieve().body(Live.class);
+            }
+
+            public List<Live> list() {
+                return api.get().uri("/lives").retrieve().body(new ParameterizedTypeReference<>() { });
+            }
+
+            public Live get(UUID id) {
+                return api.get().uri("/lives/{id}", id).retrieve().body(Live.class);
+            }
+
+            public Live end(UUID id) {
+                return api.post().uri("/lives/{id}/end", id).retrieve().body(Live.class);
+            }
+
+            public Map<String, Object> kick(UUID id, String userId) {
+                return api.delete().uri("/lives/{id}/viewers/{userId}", id, userId).retrieve()
+                        .body(new ParameterizedTypeReference<>() { });
+            }
+
+            public LiveToken token(UUID liveId, String userId, String name, String role) {
+                return api.post().uri("/tokens").body(new TokenRequest(liveId, userId, role, name, 300))
+                        .retrieve().body(LiveToken.class);
+            }
+        }
+      </script>
+
+      <h3>Vos routes pour Angular</h3>
+      <p>C'est ici que vous appliquez <strong>vos</strong> règles : qui peut créer un direct, qui peut diffuser, qui peut regarder.
+        Dans cet exemple, seul un utilisateur <code>TEACHER</code> diffuse ; tout utilisateur connecté regarde.</p>
+      <script type="text/plain" class="code" data-lang="java" data-file="web/LiveController.java">
+        package com.example.web;
+
+        import com.example.security.CurrentUser;
+        import com.example.streaming.live.LiveClient;
+        import com.example.streaming.live.LiveModels.Live;
+        import com.example.streaming.live.LiveModels.LiveToken;
+        import jakarta.validation.constraints.NotBlank;
+        import org.springframework.http.CacheControl;
+        import org.springframework.http.HttpStatus;
+        import org.springframework.http.ResponseEntity;
+        import org.springframework.security.access.prepost.PreAuthorize;
+        import org.springframework.web.bind.annotation.*;
+
+        import java.util.List;
+        import java.util.UUID;
+
+        @RestController
+        @RequestMapping("/api/lives")
+        public class LiveController {
+
+            private final LiveClient lives;
+            private final CurrentUser user;
+
+            public LiveController(LiveClient lives, CurrentUser user) {
+                this.lives = lives;
+                this.user = user;
+            }
+
+            record CreateRequest(@NotBlank String title, String courseId) {
+            }
+
+            @PostMapping
+            @PreAuthorize("hasRole('TEACHER')")
+            @ResponseStatus(HttpStatus.CREATED)
+            public Live create(@RequestBody CreateRequest req) {
+                // Conservez l'id du direct dans VOTRE base (cours, propriétaire…) pour vérifier les droits ensuite
+                return lives.create(req.title(), req.courseId());
+            }
+
+            @GetMapping
+            public List<Live> list() {
+                return lives.list();
+            }
+
+            @GetMapping("/{id}")
+            public Live get(@PathVariable UUID id) {
+                return lives.get(id);
+            }
+
+            /** Jeton pour diffuser : rôle décidé ICI, jamais par le navigateur. */
+            @PostMapping("/{id}/broadcast-token")
+            @PreAuthorize("hasRole('TEACHER')")
+            public ResponseEntity<LiveToken> broadcastToken(@PathVariable UUID id) {
+                return noStore(lives.token(id, user.id(), user.name(), "publisher"));
+            }
+
+            /** Jeton pour regarder. Vérifiez ici que l'utilisateur a accès à ce cours. */
+            @PostMapping("/{id}/watch-token")
+            public ResponseEntity<LiveToken> watchToken(@PathVariable UUID id) {
+                return noStore(lives.token(id, user.id(), user.name(), "viewer"));
+            }
+
+            @PostMapping("/{id}/end")
+            @PreAuthorize("hasRole('TEACHER')")
+            public Live end(@PathVariable UUID id) {
+                return lives.end(id);
+            }
+
+            @DeleteMapping("/{id}/viewers/{userId}")
+            @PreAuthorize("hasRole('TEACHER')")
+            public void kick(@PathVariable UUID id, @PathVariable String userId) {
+                lives.kick(id, userId);
+            }
+
+            /** Un jeton ne doit pas rester dans un cache (navigateur, proxy). */
+            private static <T> ResponseEntity<T> noStore(T body) {
+                return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
+            }
+        }
+      </script>
+      <div class="callout warn"><p>Ces exemples font confiance à l'identifiant du direct envoyé par le navigateur. En production, vérifiez dans <strong>votre</strong> base
+        que cet utilisateur a le droit de diffuser ou de regarder <em>ce</em> direct (son cours, son abonnement…). La plateforme garantit seulement
+        qu'une application ne voit pas les directs d'une autre.</p></div>
+
+      <h2>Front Angular</h2>
+      <h3>Service</h3>
+      <script type="text/plain" class="code" data-lang="ts" data-file="src/app/streaming/live.service.ts">
+        import { HttpClient } from '@angular/common/http';
+        import { Injectable, inject } from '@angular/core';
+        import { firstValueFrom } from 'rxjs';
+
+        export interface Live {
+          id: string;
+          titre: string;
+          referenceExterne: string | null;
+          statut: 'CREATED' | 'LIVE' | 'ENDED';
+          spectateurs: number | null;
+          demarreLe: string | null;
+          termineLe: string | null;
+        }
+
+        export interface LiveToken {
+          token: string;
+          expiresAt: string;
+          role: 'publisher' | 'viewer';
+          url: string; // WHIP ou WHEP
+        }
+
+        @Injectable({ providedIn: 'root' })
+        export class LiveService {
+          private readonly http = inject(HttpClient);
+
+          list = () => firstValueFrom(this.http.get<Live[]>('/api/lives'));
+          get = (id: string) => firstValueFrom(this.http.get<Live>(`/api/lives/${id}`));
+          create = (title: string, courseId?: string) => firstValueFrom(this.http.post<Live>('/api/lives', { title, courseId }));
+          end = (id: string) => firstValueFrom(this.http.post<Live>(`/api/lives/${id}/end`, null));
+          broadcastToken = (id: string) => firstValueFrom(this.http.post<LiveToken>(`/api/lives/${id}/broadcast-token`, null));
+          watchToken = (id: string) => firstValueFrom(this.http.post<LiveToken>(`/api/lives/${id}/watch-token`, null));
+        }
+      </script>
+
+      <h3>Diffuser</h3>
+      <div class="tabs">
+        <section data-tab="Composant">
+          <script type="text/plain" class="code" data-lang="ts" data-file="src/app/live/live-broadcaster.component.ts">
+            import { Component, OnDestroy, inject, input, signal } from '@angular/core';
+            import { LiveService } from '../streaming/live.service';
+            import { MediaSession, whip } from '../streaming/webrtc';
+            import { MediaStreamDirective } from '../streaming/media-stream.directive';
+
+            @Component({
+              selector: 'app-live-broadcaster',
+              imports: [MediaStreamDirective],
+              templateUrl: './live-broadcaster.component.html',
+            })
+            export class LiveBroadcasterComponent implements OnDestroy {
+              readonly liveId = input.required<string>();
+              private readonly lives = inject(LiveService);
+
+              protected readonly preview = signal<MediaStream | null>(null);
+              protected readonly status = signal<'idle' | 'starting' | 'live' | 'error'>('idle');
+              protected readonly error = signal('');
+              private session?: MediaSession;
+
+              /** source : 'camera' ou 'screen' (partage d'écran). */
+              async start(source: 'camera' | 'screen' = 'camera'): Promise<void> {
+                this.status.set('starting');
+                this.error.set('');
+                try {
+                  const stream = source === 'screen'
+                    ? await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })
+                    : await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 }, audio: true });
+                  this.preview.set(stream);
+                  const jeton = await this.lives.broadcastToken(this.liveId());
+                  this.session = await whip(stream, jeton.url, jeton.token);
+                  this.status.set('live');
+                } catch (e) {
+                  this.stopLocal();
+                  this.status.set('error');
+                  this.error.set(e instanceof Error ? e.message : 'Impossible de démarrer le direct');
+                }
+              }
+
+              /** Arrête la diffusion ; le direct reste ouvert (on peut reprendre). */
+              stopLocal(): void {
+                this.session?.stop();
+                this.preview()?.getTracks().forEach((t) => t.stop());
+                this.preview.set(null);
+                this.status.set('idle');
+              }
+
+              /** Termine définitivement le direct pour tout le monde. */
+              async end(): Promise<void> {
+                this.stopLocal();
+                await this.lives.end(this.liveId());
+              }
+
+              ngOnDestroy(): void {
+                this.stopLocal();
+              }
+            }
+          </script>
+        </section>
+        <section data-tab="Template">
+          <script type="text/plain" class="code" data-lang="html" data-file="src/app/live/live-broadcaster.component.html">
+            <div class="broadcaster">
+              <video [srcObject]="preview()" autoplay playsinline muted></video>
+
+              @switch (status()) {
+                @case ('live') { <span class="badge live">● En direct</span> }
+                @case ('starting') { <span class="badge">Connexion…</span> }
+                @case ('error') { <p class="error">{{ error() }}</p> }
+              }
+
+              <div class="actions">
+                @if (status() !== 'live') {
+                  <button (click)="start('camera')" [disabled]="status() === 'starting'">Démarrer la caméra</button>
+                  <button (click)="start('screen')" [disabled]="status() === 'starting'">Partager l'écran</button>
+                } @else {
+                  <button (click)="stopLocal()">Pause</button>
+                  <button class="danger" (click)="end()">Terminer le direct</button>
+                }
+              </div>
+            </div>
+          </script>
+        </section>
+      </div>
+      <div class="callout tip"><p>L'aperçu local est en <code>muted</code> pour éviter l'écho. Le navigateur exige HTTPS (ou <code>localhost</code>) pour accéder à la caméra.</p></div>
+
+      <h3>Regarder</h3>
+      <p>Si le diffuseur n'a pas encore commencé, le serveur vidéo refuse le WHEP. Le composant réessaie toutes les 5 secondes, avec un jeton neuf à chaque fois.</p>
+      <div class="tabs">
+        <section data-tab="Composant">
+          <script type="text/plain" class="code" data-lang="ts" data-file="src/app/live/live-viewer.component.ts">
+            import { Component, OnDestroy, OnInit, inject, input, signal } from '@angular/core';
+            import { LiveService } from '../streaming/live.service';
+            import { MediaSession, whep } from '../streaming/webrtc';
+            import { MediaStreamDirective } from '../streaming/media-stream.directive';
+
+            @Component({
+              selector: 'app-live-viewer',
+              imports: [MediaStreamDirective],
+              template: `
+                <div class="viewer">
+                  <video [srcObject]="stream()" autoplay playsinline controls></video>
+                  @if (!stream()) { <p class="waiting">{{ message() }}</p> }
+                </div>`,
+            })
+            export class LiveViewerComponent implements OnInit, OnDestroy {
+              readonly liveId = input.required<string>();
+              private readonly lives = inject(LiveService);
+
+              protected readonly stream = signal<MediaStream | null>(null);
+              protected readonly message = signal('Connexion au direct…');
+              private session?: MediaSession;
+              private retry?: ReturnType<typeof setTimeout>;
+              private destroyed = false;
+
+              ngOnInit(): void {
+                void this.connect();
+              }
+
+              private async connect(): Promise<void> {
+                try {
+                  const live = await this.lives.get(this.liveId());
+                  if (live.statut === 'ENDED') { this.message.set('Ce direct est terminé.'); return; }
+                  const jeton = await this.lives.watchToken(this.liveId());
+                  this.session = await whep(jeton.url, jeton.token, (s) => this.stream.set(s));
+                  this.session.pc.onconnectionstatechange = () => {
+                    const st = this.session?.pc.connectionState;
+                    if (st === 'failed' || st === 'disconnected' || st === 'closed') this.reconnect('Le direct est interrompu…');
+                  };
+                } catch {
+                  this.reconnect('Le direct n\'a pas encore commencé…');
+                }
+              }
+
+              private reconnect(message: string): void {
+                if (this.destroyed) return;
+                this.session?.stop();
+                this.stream.set(null);
+                this.message.set(message);
+                clearTimeout(this.retry);
+                this.retry = setTimeout(() => void this.connect(), 5000);
+              }
+
+              ngOnDestroy(): void {
+                this.destroyed = true;
+                clearTimeout(this.retry);
+                this.session?.stop();
+              }
+            }
+          </script>
+        </section>
+        <section data-tab="Utilisation">
+          <script type="text/plain" class="code" data-lang="html" data-file="course-page.component.html">
+            @if (isTeacher()) {
+              <app-live-broadcaster [liveId]="live().id" />
+            } @else {
+              <app-live-viewer [liveId]="live().id" />
+            }
+          </script>
+        </section>
+      </div>
+
+      <h2>Quotas et cas particuliers</h2>
+      <table>
+        <thead><tr><th>Situation</th><th>Ce qui se passe</th><th>À faire</th></tr></thead>
+        <tbody>
+          <tr><td>Quota de directs simultanés atteint</td><td>Le WHIP du diffuseur est refusé (401)</td><td>Afficher « Trop de directs en cours » et proposer de réessayer</td></tr>
+          <tr><td>Quota de spectateurs atteint</td><td>Le WHEP du spectateur est refusé (401)</td><td>Le composant réessaie ; affichez un message après quelques échecs</td></tr>
+          <tr><td>Direct terminé</td><td><code>POST /api/v1/tokens</code> répond 409</td><td>Afficher « Direct terminé »</td></tr>
+          <tr><td>Spectateur expulsé</td><td>Ses sessions sont coupées, ses reconnexions refusées</td><td>Ne plus lui délivrer de jeton pour ce direct</td></tr>
+          <tr><td>Jeton expiré</td><td>Une connexion ouverte continue ; une nouvelle est refusée</td><td>Redemander un jeton à chaque (re)connexion</td></tr>
+        </tbody>
+      </table>
+      <p>Pour savoir quand un direct commence ou se termine sans interroger l'API, écoutez les webhooks <a href="webhooks.html"><code>live.started</code> et <code>live.ended</code></a>.</p>
+    </main>
+    <aside class="toc" id="toc"></aside>
+  </div>
+  <footer id="site-footer"></footer>
+  <script src="assets/js/site.js"></script>
+</body>
+</html>

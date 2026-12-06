@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Messages directs — Streaming Platform Docs</title>
+  <meta name="description" content="Intégrer la messagerie 1-à-1 (texte, messages vocaux, fichiers, accusés de lecture) dans une application Angular + Spring Boot." />
+  <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="assets/css/style.css" />
+</head>
+<body data-page="messages">
+  <header id="site-header"></header>
+  <div class="layout">
+    <nav class="sidebar" id="sidebar"></nav>
+    <main class="content">
+      <div class="breadcrumb"><a href="index.html">Accueil</a> › Services › Messages directs</div>
+      <div class="page-hero">
+        <div class="service-icon ic-teal" data-icon="message"></div>
+        <h1>Messages directs</h1>
+        <p>Des conversations 1-à-1 en temps réel entre deux utilisateurs de votre application : texte, messages vocaux et fichiers,
+          accusés de lecture et « en train d'écrire », sur tous leurs appareils à la fois.</p>
+        <div class="meta"><span class="pill violet">Option du package</span><span class="pill info">Fichiers : 10 Mo, audio / image / vidéo / PDF / texte</span></div>
+      </div>
+
+      <div class="callout info"><p>Prérequis : <a href="demarrage.html">configuration du back-end</a> et <a href="demarrage.html#canal-temps-reel"><code>realtime-channel.ts</code></a>.
+        Les vocaux et fichiers demandent que le stockage (drive) soit configuré sur la plateforme ; sans lui, le texte fonctionne et les fichiers sont refusés (503).</p></div>
+
+      <h2>Comment ça marche</h2>
+      <ol class="sequence">
+        <li><span class="who srv">Spring Boot</span> ouvre (ou retrouve) la conversation entre deux utilisateurs : <code>POST /api/v1/messaging/conversations</code>. Il n'y en a qu'une par paire.</li>
+        <li><span class="who srv">Spring Boot</span> délivre un jeton de messagerie à l'utilisateur connecté : <code>POST /api/v1/messaging/tokens</code>.</li>
+        <li><span class="who ng">Angular</span> ouvre le canal <code>wsUrl</code>. Il <strong>envoie</strong> ses textes par le canal et <strong>reçoit</strong> chaque nouveau message, accusé de lecture et suppression.</li>
+        <li><span class="who ng">Angular</span> envoie un vocal ou un fichier à <strong>votre</strong> back-end, qui le relaie en <code>multipart/form-data</code> à l'API. Le message arrive ensuite aux deux membres par le canal.</li>
+        <li><span class="who pf">Plateforme</span> envoie le webhook <code>message.created</code> : votre back-end notifie le destinataire s'il n'est pas connecté.</li>
+      </ol>
+
+      <h2>Référence de l'API</h2>
+      <table>
+        <thead><tr><th>Méthode et route</th><th>Corps / paramètres</th><th>Réponse</th></tr></thead>
+        <tbody>
+          <tr><td><code>POST /api/v1/messaging/conversations</code></td><td><code>{"userA":{"userId":"operateur-12","name":"Awa"},"userB":{"userId":"client-1042","name":"M. Kaba"}}</code></td><td>La conversation (créée ou existante, noms mis à jour)</td></tr>
+          <tr><td><code>GET /api/v1/messaging/conversations?userId=…&amp;limit=50</code></td><td><code>limit</code> de 1 à 100</td><td>Conversations de l'utilisateur, la plus récente d'abord, avec <code>with</code>, <code>unreadCount</code>, <code>lastMessage</code></td></tr>
+          <tr><td><code>GET /api/v1/messaging/conversations/{id}</code></td><td>—</td><td>La conversation</td></tr>
+          <tr><td><code>GET /api/v1/messaging/conversations/{id}/messages?before=…&amp;limit=50</code></td><td><code>before</code> = <code>createdAt</code> du plus ancien affiché ; <code>limit</code> de 1 à 200</td><td>Messages, du plus récent au plus ancien</td></tr>
+          <tr><td><code>POST /api/v1/messaging/conversations/{id}/messages</code></td><td><code>{"from":"client-1042","text":"Bonjour"}</code> (4000 caractères au plus)</td><td>201, le message</td></tr>
+          <tr><td><code>POST /api/v1/messaging/conversations/{id}/attachments</code></td><td>multipart : <code>from</code>, <code>file</code>, <code>text</code> (légende), <code>durationMs</code> (vocal)</td><td>201, le message (<code>AUDIO</code> si <code>audio/*</code>, sinon <code>FILE</code>)</td></tr>
+          <tr><td><code>GET /api/v1/messaging/messages/{id}/content</code></td><td>—</td><td>Le fichier (type et taille d'origine)</td></tr>
+          <tr><td><code>POST /api/v1/messaging/conversations/{id}/read</code></td><td><code>{"userId":"client-1042"}</code></td><td><code>{"marked": n}</code></td></tr>
+          <tr><td><code>DELETE /api/v1/messaging/messages/{id}?userId=…</code></td><td>—</td><td>204 ; seul l'auteur supprime ; le fichier est retiré du stockage</td></tr>
+          <tr><td><code>POST /api/v1/messaging/tokens</code></td><td><code>{"userId":"client-1042","name":"M. Kaba","ttlSeconds":300}</code></td><td><code>token</code>, <code>expiresAt</code>, <code>wsUrl</code></td></tr>
+        </tbody>
+      </table>
+      <p>Un message : <code>id</code>, <code>conversationId</code>, <code>from</code>, <code>type</code> (<code>TEXT</code>, <code>AUDIO</code>, <code>FILE</code>), <code>text</code>,
+        <code>attachment</code> (<code>name</code>, <code>contentType</code>, <code>size</code>, <code>durationMs</code>, <code>contentPath</code>) ou null, <code>createdAt</code>, <code>readAt</code>.</p>
+
+      <h3>Canal temps réel</h3>
+      <table>
+        <thead><tr><th>Sens</th><th>Message</th><th>Effet</th></tr></thead>
+        <tbody>
+          <tr><td>client → serveur</td><td><code>{"type":"auth","token":"…"}</code></td><td>Premier message, dans les 10 s</td></tr>
+          <tr><td>client → serveur</td><td><code>{"type":"envoyer","conversationId":"…","texte":"…","idClient":"c1"}</code></td><td>Envoie un texte ; réponse <code>envoye</code> (<code>idClient</code>, <code>messageId</code>) ou <code>erreur</code> (<code>idClient</code>, <code>message</code>)</td></tr>
+          <tr><td>client → serveur</td><td><code>{"type":"lu","conversationId":"…"}</code></td><td>Marque lus les messages reçus</td></tr>
+          <tr><td>client → serveur</td><td><code>{"type":"ecrit","conversationId":"…"}</code></td><td>« En train d'écrire » (au plus toutes les 2 s)</td></tr>
+          <tr><td>serveur → client</td><td><code>message</code></td><td><code>conversationId</code>, <code>message</code> : nouveau message, envoyé ou reçu, texte ou fichier</td></tr>
+          <tr><td>serveur → client</td><td><code>lu</code></td><td><code>conversationId</code>, <code>par</code>, <code>le</code></td></tr>
+          <tr><td>serveur → client</td><td><code>supprime</code></td><td><code>conversationId</code>, <code>messageId</code></td></tr>
+          <tr><td>serveur → client</td><td><code>ecrit</code></td><td><code>conversationId</code></td></tr>
+          <tr><td>serveur → client</td><td><code>fin</code></td><td><code>raison</code> puis fermeture</td></tr>
+        </tbody>
+      </table>
+
+      <h2>Back-end Spring Boot</h2>
+      <h3>Modèle et client</h3>
+      <script type="text/plain" class="code" data-lang="java" data-file="streaming/messaging/MessagingModels.java">
+        package com.example.streaming.messaging;
+
+        import java.time.Instant;
+        import java.time.LocalDateTime;
+        import java.util.UUID;
+
+        public final class MessagingModels {
+            private MessagingModels() {
+            }
+
+            public record UserRef(String userId, String name) {
+            }
+
+            public record OpenConversation(UserRef userA, UserRef userB) {
+            }
+
+            /** with et unreadCount : renseignés dans la liste des conversations d'un utilisateur. */
+            public record Conversation(UUID id, UserRef userA, UserRef userB, UserRef with, Long unreadCount,
+                                       Message lastMessage, LocalDateTime lastMessageAt, LocalDateTime createdAt) {
+
+                public boolean hasMember(String userId) {
+                    return userA.userId().equals(userId) || userB.userId().equals(userId);
+                }
+            }
+
+            public record Attachment(String name, String contentType, Long size, Integer durationMs, String contentPath) {
+            }
+
+            /** type : TEXT, AUDIO ou FILE. */
+            public record Message(UUID id, UUID conversationId, String from, String type, String text,
+                                  Attachment attachment, LocalDateTime createdAt, LocalDateTime readAt) {
+            }
+
+            public record SendText(String from, String text) {
+            }
+
+            public record ReadRequest(String userId) {
+            }
+
+            public record TokenRequest(String userId, String name, Integer ttlSeconds) {
+            }
+
+            public record MessagingToken(String token, Instant expiresAt, String wsUrl) {
+            }
+        }
+      </script>
+      <script type="text/plain" class="code" data-lang="java" data-file="streaming/messaging/MessagingClient.java">
+        package com.example.streaming.messaging;
+
+        import com.example.streaming.messaging.MessagingModels.*;
+        import org.springframework.core.ParameterizedTypeReference;
+        import org.springframework.http.MediaType;
+        import org.springframework.http.ResponseEntity;
+        import org.springframework.http.client.MultipartBodyBuilder;
+        import org.springframework.stereotype.Service;
+        import org.springframework.web.client.RestClient;
+        import org.springframework.web.multipart.MultipartFile;
+
+        import java.time.LocalDateTime;
+        import java.util.List;
+        import java.util.Map;
+        import java.util.UUID;
+
+        @Service
+        public class MessagingClient {
+
+            private final RestClient api;
+
+            public MessagingClient(RestClient streamingRestClient) {
+                this.api = streamingRestClient;
+            }
+
+            public Conversation open(UserRef a, UserRef b) {
+                return api.post().uri("/messaging/conversations").body(new OpenConversation(a, b))
+                        .retrieve().body(Conversation.class);
+            }
+
+            public List<Conversation> conversationsOf(String userId) {
+                return api.get().uri(u -> u.path("/messaging/conversations").queryParam("userId", userId)
+                                .queryParam("limit", 50).build())
+                        .retrieve().body(new ParameterizedTypeReference<>() { });
+            }
+
+            public Conversation get(UUID id) {
+                return api.get().uri("/messaging/conversations/{id}", id).retrieve().body(Conversation.class);
+            }
+
+            /** before : createdAt du plus ancien message déjà affiché (null pour la première page). */
+            public List<Message> messages(UUID id, LocalDateTime before) {
+                return api.get().uri(u -> {
+                    u.path("/messaging/conversations/{id}/messages").queryParam("limit", 50);
+                    if (before != null) u.queryParam("before", before);
+                    return u.build(id);
+                }).retrieve().body(new ParameterizedTypeReference<>() { });
+            }
+
+            public Message sendText(UUID id, String from, String text) {
+                return api.post().uri("/messaging/conversations/{id}/messages", id).body(new SendText(from, text))
+                        .retrieve().body(Message.class);
+            }
+
+            /** Vocal ou fichier reçu d'Angular, relayé en multipart. */
+            public Message upload(UUID id, String from, MultipartFile file, Integer durationMs) {
+                MultipartBodyBuilder form = new MultipartBodyBuilder();
+                form.part("from", from);
+                if (durationMs != null) form.part("durationMs", durationMs.toString());
+                form.part("file", file.getResource())
+                        .filename(file.getOriginalFilename() == null ? "fichier" : file.getOriginalFilename())
+                        .contentType(MediaType.parseMediaType(
+                                file.getContentType() == null ? "application/octet-stream" : file.getContentType()));
+                return api.post().uri("/messaging/conversations/{id}/attachments", id)
+                        .contentType(MediaType.MULTIPART_FORM_DATA)
+                        .body(form.build())
+                        .retrieve().body(Message.class);
+            }
+
+            /** Contenu d'un vocal ou d'un fichier (10 Mo au plus par défaut). */
+            public ResponseEntity<byte[]> content(UUID messageId) {
+                return api.get().uri("/messaging/messages/{id}/content", messageId).retrieve().toEntity(byte[].class);
+            }
+
+            public void markRead(UUID id, String userId) {
+                api.post().uri("/messaging/conversations/{id}/read", id).body(new ReadRequest(userId))
+                        .retrieve().body(new ParameterizedTypeReference<Map<String, Object>>() { });
+            }
+
+            public void delete(UUID messageId, String userId) {
+                api.delete().uri(u -> u.path("/messaging/messages/{id}").queryParam("userId", userId).build(messageId))
+                        .retrieve().toBodilessEntity();
+            }
+
+            public MessagingToken token(String userId, String name) {
+                return api.post().uri("/messaging/tokens").body(new TokenRequest(userId, name, 300))
+                        .retrieve().body(MessagingToken.class);
+            }
+        }
+      </script>
+
+      <h3>Vos routes pour Angular</h3>
+      <p>Chaque route vérifie que l'utilisateur connecté est <strong>membre</strong> de la conversation avant d'agir.</p>
+      <script type="text/plain" class="code" data-lang="java" data-file="web/MessagingController.java">
+        package com.example.web;
+
+        import com.example.security.CurrentUser;
+        import com.example.streaming.messaging.AttachmentIndex;
+        import com.example.streaming.messaging.MessagingClient;
+        import com.example.streaming.messaging.MessagingModels.*;
+        import org.springframework.format.annotation.DateTimeFormat;
+        import org.springframework.http.*;
+        import org.springframework.web.bind.annotation.*;
+        import org.springframework.web.multipart.MultipartFile;
+        import org.springframework.web.server.ResponseStatusException;
+
+        import java.time.LocalDateTime;
+        import java.util.List;
+        import java.util.UUID;
+
+        @RestController
+        @RequestMapping("/api/messages")
+        public class MessagingController {
+
+            private final MessagingClient messaging;
+            private final CurrentUser user;
+            private final UserDirectory directory;      // votre annuaire
+            private final AttachmentIndex attachments;  // messageId -> conversationId (voir plus bas)
+
+            public MessagingController(MessagingClient messaging, CurrentUser user, UserDirectory directory,
+                                       AttachmentIndex attachments) {
+                this.messaging = messaging;
+                this.user = user;
+                this.directory = directory;
+                this.attachments = attachments;
+            }
+
+            record OpenRequest(String with) {
+            }
+
+            record TextRequest(String text) {
+            }
+
+            /** Ouvre la conversation avec un autre utilisateur (s'il peut lui écrire). */
+            @PostMapping("/conversations")
+            public Conversation open(@RequestBody OpenRequest req) {
+                if (!directory.canWrite(user.id(), req.with())) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+                return messaging.open(new UserRef(user.id(), user.name()),
+                        new UserRef(req.with(), directory.displayName(req.with())));
+            }
+
+            @GetMapping("/conversations")
+            public List<Conversation> mine() {
+                return messaging.conversationsOf(user.id());
+            }
+
+            @GetMapping("/conversations/{id}/messages")
+            public List<Message> messages(@PathVariable UUID id,
+                                          @RequestParam(required = false)
+                                          @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime before) {
+                requireMember(id);
+                return messaging.messages(id, before);
+            }
+
+            /** Texte par HTTP (le canal temps réel est préférable : voir Angular). */
+            @PostMapping("/conversations/{id}/messages")
+            @ResponseStatus(HttpStatus.CREATED)
+            public Message sendText(@PathVariable UUID id, @RequestBody TextRequest req) {
+                requireMember(id);
+                return messaging.sendText(id, user.id(), req.text());
+            }
+
+            @PostMapping(value = "/conversations/{id}/attachments", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+            @ResponseStatus(HttpStatus.CREATED)
+            public Message upload(@PathVariable UUID id, @RequestPart("file") MultipartFile file,
+                                  @RequestParam(required = false) Integer durationMs) {
+                requireMember(id);
+                Message m = messaging.upload(id, user.id(), file, durationMs);
+                attachments.save(m.id(), id);
+                return m;
+            }
+
+            /** Relaie un vocal ou un fichier au navigateur, après contrôle d'appartenance. */
+            @GetMapping("/conversations/{id}/attachments/{messageId}")
+            public ResponseEntity<byte[]> content(@PathVariable UUID id, @PathVariable UUID messageId) {
+                requireMember(id);
+                if (!attachments.belongsTo(messageId, id)) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+                ResponseEntity<byte[]> r = messaging.content(messageId);
+                return ResponseEntity.ok()
+                        .contentType(r.getHeaders().getContentType())
+                        .header("X-Content-Type-Options", "nosniff")
+                        .header(HttpHeaders.CONTENT_DISPOSITION, "inline")
+                        .cacheControl(CacheControl.noStore())
+                        .body(r.getBody());
+            }
+
+            @PostMapping("/conversations/{id}/read")
+            public void markRead(@PathVariable UUID id) {
+                requireMember(id);
+                messaging.markRead(id, user.id());
+            }
+
+            @DeleteMapping("/messages/{messageId}")
+            @ResponseStatus(HttpStatus.NO_CONTENT)
+            public void delete(@PathVariable UUID messageId) {
+                messaging.delete(messageId, user.id()); // la plateforme refuse (403) si ce n'est pas l'auteur
+            }
+
+            /** Jeton du canal temps réel de l'utilisateur connecté. */
+            @PostMapping("/token")
+            public ResponseEntity<MessagingToken> token() {
+                return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                        .body(messaging.token(user.id(), user.name()));
+            }
+
+            private void requireMember(UUID conversationId) {
+                if (!messaging.get(conversationId).hasMember(user.id())) {
+                    throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+                }
+            }
+        }
+      </script>
+      <div class="callout warn">
+        <p><strong>Pourquoi un <code>AttachmentIndex</code> ?</strong> La route de contenu de l'API ne prend que l'identifiant du message. Pour qu'un membre
+          d'une conversation ne puisse pas lire le fichier d'une <em>autre</em> conversation, votre back-end garde le lien message → conversation.
+          Tous les fichiers passent par votre back-end : enregistrez ce lien au téléversement (une petite table suffit), ou à la réception du webhook <code>message.created</code>.</p>
+      </div>
+      <script type="text/plain" class="code" data-lang="java" data-file="streaming/messaging/AttachmentIndex.java">
+        package com.example.streaming.messaging;
+
+        import java.util.UUID;
+
+        /** Lien message -> conversation des pièces jointes. À implémenter avec votre base (JPA, JDBC…). */
+        public interface AttachmentIndex {
+            void save(UUID messageId, UUID conversationId);
+
+            boolean belongsTo(UUID messageId, UUID conversationId);
+        }
+      </script>
+      <script type="text/plain" class="code" data-lang="yaml" data-file="application.yml (taille des fichiers)">
+        spring:
+          servlet:
+            multipart:
+              max-file-size: 10MB      # aligné sur la limite de la plateforme
+              max-request-size: 11MB
+      </script>
+
+      <h2>Front Angular</h2>
+      <h3>Service et types</h3>
+      <script type="text/plain" class="code" data-lang="ts" data-file="src/app/streaming/messaging.service.ts">
+        import { HttpClient } from '@angular/common/http';
+        import { Injectable, inject } from '@angular/core';
+        import { firstValueFrom } from 'rxjs';
+
+        export interface UserRef { userId: string; name: string | null; }
+
+        export interface ChatMessage {
+          id: string;
+          conversationId: string;
+          from: string;
+          type: 'TEXT' | 'AUDIO' | 'FILE';
+          text: string | null;
+          attachment: { name: string; contentType: string; size: number; durationMs: number | null } | null;
+          createdAt: string;
+          readAt: string | null;
+        }
+
+        export interface Conversation {
+          id: string;
+          with: UserRef | null;
+          unreadCount: number | null;
+          lastMessage: ChatMessage | null;
+          lastMessageAt: string | null;
+        }
+
+        export type ChatEvent =
+          | { type: 'bienvenue'; userId: string }
+          | { type: 'message'; conversationId: string; message: ChatMessage }
+          | { type: 'envoye'; idClient: string; messageId: string }
+          | { type: 'erreur'; idClient?: string; message: string }
+          | { type: 'lu'; conversationId: string; par: string; le: string }
+          | { type: 'supprime'; conversationId: string; messageId: string }
+          | { type: 'ecrit'; conversationId: string }
+          | { type: 'fin'; raison: string }
+          | { type: 'pong' };
+
+        @Injectable({ providedIn: 'root' })
+        export class MessagingService {
+          private readonly http = inject(HttpClient);
+          private readonly base = '/api/messages';
+
+          token = () => firstValueFrom(this.http.post<{ token: string; expiresAt: string; wsUrl: string }>(`${this.base}/token`, null));
+          open = (withUserId: string) => firstValueFrom(this.http.post<Conversation>(`${this.base}/conversations`, { with: withUserId }));
+          conversations = () => firstValueFrom(this.http.get<Conversation[]>(`${this.base}/conversations`));
+          messages = (id: string, before?: string) => firstValueFrom(this.http.get<ChatMessage[]>(
+            `${this.base}/conversations/${id}/messages`, { params: before ? { before } : {} }));
+          markRead = (id: string) => firstValueFrom(this.http.post(`${this.base}/conversations/${id}/read`, null));
+          delete = (messageId: string) => firstValueFrom(this.http.delete(`${this.base}/messages/${messageId}`));
+
+          upload(conversationId: string, file: Blob, name: string, durationMs?: number) {
+            const form = new FormData();
+            form.append('file', file, name);
+            const params: Record<string, string> = durationMs ? { durationMs: String(Math.round(durationMs)) } : {};
+            return firstValueFrom(this.http.post<ChatMessage>(`${this.base}/conversations/${conversationId}/attachments`, form, { params }));
+          }
+
+          /** Les balises <audio>/<img> n'envoient pas l'en-tête Authorization : on passe par un Blob. */
+          async attachmentUrl(conversationId: string, messageId: string): Promise<string> {
+            const blob = await firstValueFrom(this.http.get(`${this.base}/conversations/${conversationId}/attachments/${messageId}`,
+              { responseType: 'blob' }));
+            return URL.createObjectURL(blob);
+          }
+        }
+      </script>
+
+      <h3>Le chat</h3>
+      <p>Un composant pour une conversation : historique, envoi par le canal avec confirmation, accusés de lecture, « en train d'écrire » et message vocal.</p>
+      <div class="tabs">
+        <section data-tab="Composant">
+          <script type="text/plain" class="code" data-lang="ts" data-file="src/app/chat/chat.component.ts">
+            import { Component, OnDestroy, OnInit, inject, input, signal } from '@angular/core';
+            import { FormsModule } from '@angular/forms';
+            import { DatePipe, DecimalPipe } from '@angular/common';
+            import { ChatEvent, ChatMessage, MessagingService } from '../streaming/messaging.service';
+            import { RealtimeChannel } from '../streaming/realtime-channel';
+
+            /** Message affiché : un envoi pas encore confirmé porte un idClient. */
+            type Shown = ChatMessage & { pending?: string; failed?: boolean };
+
+            @Component({
+              selector: 'app-chat',
+              imports: [FormsModule, DatePipe, DecimalPipe],
+              templateUrl: './chat.component.html',
+            })
+            export class ChatComponent implements OnInit, OnDestroy {
+              readonly conversationId = input.required<string>();
+              readonly meId = input.required<string>();
+              private readonly api = inject(MessagingService);
+
+              protected readonly messages = signal<Shown[]>([]);   // du plus ancien au plus récent
+              protected readonly peerTyping = signal(false);
+              protected readonly recording = signal(false);
+              protected readonly urls = signal<Record<string, string>>({});
+              protected readonly error = signal('');
+              protected draft = '';
+
+              private channel?: RealtimeChannel<ChatEvent>;
+              private typingTimer?: ReturnType<typeof setTimeout>;
+              private lastTypingSent = 0;
+              private recorder?: MediaRecorder;
+              private recordStart = 0;
+
+              async ngOnInit(): Promise<void> {
+                const page = await this.api.messages(this.conversationId());
+                this.messages.set(page.reverse());
+                const t = await this.api.token();
+                this.channel = new RealtimeChannel<ChatEvent>(t.wsUrl, t.token, (e) => this.onEvent(e));
+                this.channel.send({ type: 'lu', conversationId: this.conversationId() });
+              }
+
+              private onEvent(e: ChatEvent): void {
+                if ('conversationId' in e && e.conversationId !== this.conversationId()) return; // autre conversation
+                switch (e.type) {
+                  case 'bienvenue':
+                    this.channel?.send({ type: 'lu', conversationId: this.conversationId() });
+                    break;
+                  case 'message':
+                    this.messages.update((list) => list.some((m) => m.id === e.message.id) ? list : [...list, e.message]);
+                    if (e.message.from !== this.meId()) {
+                      this.peerTyping.set(false);
+                      this.channel?.send({ type: 'lu', conversationId: this.conversationId() });
+                    }
+                    break;
+                  case 'envoye': // le vrai message est arrivé (ou va arriver) par « message » : on retire le brouillon
+                    this.messages.update((list) => list.filter((m) => m.pending !== e.idClient));
+                    break;
+                  case 'erreur':
+                    if (e.idClient) this.messages.update((l) => l.map((m) => m.pending === e.idClient ? { ...m, failed: true } : m));
+                    else this.error.set(e.message);
+                    break;
+                  case 'lu':
+                    if (e.par !== this.meId()) this.messages.update((l) => l.map((m) => m.from === this.meId() && !m.readAt ? { ...m, readAt: e.le } : m));
+                    break;
+                  case 'supprime':
+                    this.messages.update((l) => l.filter((m) => m.id !== e.messageId));
+                    break;
+                  case 'ecrit':
+                    this.peerTyping.set(true);
+                    clearTimeout(this.typingTimer);
+                    this.typingTimer = setTimeout(() => this.peerTyping.set(false), 3000);
+                    break;
+                }
+              }
+
+              send(): void {
+                const texte = this.draft.trim();
+                if (!texte) return;
+                const idClient = crypto.randomUUID();
+                this.messages.update((l) => [...l, {
+                  id: idClient, pending: idClient, conversationId: this.conversationId(), from: this.meId(), type: 'TEXT',
+                  text: texte, attachment: null, createdAt: new Date().toISOString(), readAt: null,
+                }]);
+                this.channel?.send({ type: 'envoyer', conversationId: this.conversationId(), texte, idClient });
+                this.draft = '';
+              }
+
+              typing(): void {
+                if (Date.now() - this.lastTypingSent < 2000) return;
+                this.lastTypingSent = Date.now();
+                this.channel?.send({ type: 'ecrit', conversationId: this.conversationId() });
+              }
+
+              async loadOlder(): Promise<void> {
+                const oldest = this.messages().find((m) => !m.pending);
+                if (!oldest) return;
+                const page = await this.api.messages(this.conversationId(), oldest.createdAt);
+                this.messages.update((l) => [...page.reverse(), ...l]);
+              }
+
+              // ---- Message vocal ----
+              async startRecording(): Promise<void> {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                const chunks: Blob[] = [];
+                this.recorder = new MediaRecorder(stream);
+                this.recorder.ondataavailable = (e) => chunks.push(e.data);
+                this.recorder.onstop = async () => {
+                  stream.getTracks().forEach((t) => t.stop());
+                  const type = this.recorder!.mimeType || 'audio/webm';   // audio/webm (Chrome, Firefox), audio/mp4 (Safari)
+                  const blob = new Blob(chunks, { type });
+                  const ext = type.includes('mp4') ? 'm4a' : 'webm';
+                  try {
+                    await this.api.upload(this.conversationId(), blob, `vocal.${ext}`, Date.now() - this.recordStart);
+                    // Le message arrive par le canal (« message ») : rien d'autre à faire
+                  } catch {
+                    this.error.set('Envoi du vocal impossible');
+                  }
+                };
+                this.recordStart = Date.now();
+                this.recorder.start();
+                this.recording.set(true);
+              }
+
+              stopRecording(): void {
+                this.recorder?.stop();
+                this.recording.set(false);
+              }
+
+              async sendFile(input: HTMLInputElement): Promise<void> {
+                const file = input.files?.[0];
+                input.value = '';
+                if (!file) return;
+                if (file.size > 10 * 1024 * 1024) { this.error.set('Fichier trop volumineux (10 Mo au plus)'); return; }
+                await this.api.upload(this.conversationId(), file, file.name);
+              }
+
+              /** Télécharge un vocal ou un fichier à la demande. */
+              async open(m: ChatMessage): Promise<void> {
+                if (this.urls()[m.id]) return;
+                const url = await this.api.attachmentUrl(this.conversationId(), m.id);
+                this.urls.update((u) => ({ ...u, [m.id]: url }));
+              }
+
+              remove(m: ChatMessage): void {
+                void this.api.delete(m.id); // la suppression revient par « supprime »
+              }
+
+              ngOnDestroy(): void {
+                this.channel?.close();
+                clearTimeout(this.typingTimer);
+                Object.values(this.urls()).forEach((u) => URL.revokeObjectURL(u));
+              }
+            }
+          </script>
+        </section>
+        <section data-tab="Template">
+          <script type="text/plain" class="code" data-lang="html" data-file="src/app/chat/chat.component.html">
+            <div class="chat">
+              <button class="link" (click)="loadOlder()">Messages précédents</button>
+
+              @for (m of messages(); track m.id) {
+                <div class="msg" [class.mine]="m.from === meId()" [class.failed]="m.failed">
+                  @switch (m.type) {
+                    @case ('TEXT') { <p>{{ m.text }}</p> }
+                    @case ('AUDIO') {
+                      @if (urls()[m.id]; as url) { <audio [src]="url" controls autoplay></audio> }
+                      @else { <button (click)="open(m)">▶ Vocal · {{ (m.attachment?.durationMs ?? 0) / 1000 | number: '1.0-0' }} s</button> }
+                    }
+                    @case ('FILE') {
+                      @if (urls()[m.id]; as url) {
+                        @if (m.attachment?.contentType?.startsWith('image/')) { <img [src]="url" alt="" /> }
+                        @else { <a [href]="url" [download]="m.attachment?.name">{{ m.attachment?.name }}</a> }
+                      } @else { <button (click)="open(m)">📎 {{ m.attachment?.name }}</button> }
+                    }
+                  }
+                  <small>
+                    {{ m.createdAt | date: 'HH:mm' }}
+                    @if (m.from === meId()) {
+                      {{ m.pending ? (m.failed ? '· échec' : '· envoi…') : (m.readAt ? '· lu ✓✓' : '· envoyé ✓') }}
+                      @if (!m.pending) { <button class="link" (click)="remove(m)">Supprimer</button> }
+                    }
+                  </small>
+                </div>
+              }
+
+              @if (peerTyping()) { <p class="typing">En train d'écrire…</p> }
+              @if (error()) { <p class="error">{{ error() }}</p> }
+
+              <form class="composer" (ngSubmit)="send()">
+                <input name="draft" [(ngModel)]="draft" (input)="typing()" placeholder="Votre message" maxlength="4000" autocomplete="off" />
+                <button type="submit">Envoyer</button>
+                <button type="button" (click)="recording() ? stopRecording() : startRecording()">{{ recording() ? '⏹ Stop' : '🎤' }}</button>
+                <label class="file">📎<input #file type="file" hidden (change)="sendFile(file)" /></label>
+              </form>
+            </div>
+          </script>
+        </section>
+      </div>
+      <div class="callout info"><p>Un même utilisateur connecté sur plusieurs appareils reçoit tout sur chacun ; à la reconnexion, rechargez la liste des conversations (<code>unreadCount</code>) et les messages.</p></div>
+
+      <h3>Liste des conversations</h3>
+      <script type="text/plain" class="code" data-lang="html" data-file="src/app/chat/inbox.component.html">
+        @for (c of conversations(); track c.id) {
+          <a class="conversation" [routerLink]="['/messages', c.id]">
+            <b>{{ c.with?.name ?? c.with?.userId }}</b>
+            <span>{{ c.lastMessage?.type === 'TEXT' ? c.lastMessage?.text : (c.lastMessage?.type === 'AUDIO' ? '🎤 Message vocal' : '📎 Fichier') }}</span>
+            @if (c.unreadCount) { <span class="badge">{{ c.unreadCount }}</span> }
+          </a>
+        } @empty {
+          <p>Aucune conversation.</p>
+        }
+      </script>
+
+      <h2>Limites des fichiers</h2>
+      <table>
+        <thead><tr><th>Situation</th><th>Code</th><th>Message à afficher</th></tr></thead>
+        <tbody>
+          <tr><td>Fichier de plus de 10 Mo</td><td>413</td><td>« Fichier trop volumineux »</td></tr>
+          <tr><td>Type refusé (exécutable, archive…)</td><td>415</td><td>« Type de fichier non accepté »</td></tr>
+          <tr><td>Stockage non configuré ou injoignable</td><td>503</td><td>« Envoi de fichiers indisponible pour le moment »</td></tr>
+          <tr><td>Supprimer le message d'un autre</td><td>403</td><td>« Vous ne pouvez supprimer que vos messages »</td></tr>
+          <tr><td>Texte de plus de 4000 caractères</td><td>400</td><td>Limiter le champ côté Angular (<code>maxlength</code>)</td></tr>
+        </tbody>
+      </table>
+    </main>
+    <aside class="toc" id="toc"></aside>
+  </div>
+  <footer id="site-footer"></footer>
+  <script src="assets/js/site.js"></script>
+</body>
+</html>

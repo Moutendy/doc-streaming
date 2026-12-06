@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Appels audio / vidéo — Streaming Platform Docs</title>
+  <meta name="description" content="Intégrer les appels audio et vidéo 1-à-1 (sonnerie, décroché, raccroché) dans une application Angular + Spring Boot." />
+  <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="assets/css/style.css" />
+</head>
+<body data-page="appels">
+  <header id="site-header"></header>
+  <div class="layout">
+    <nav class="sidebar" id="sidebar"></nav>
+    <main class="content">
+      <div class="breadcrumb"><a href="index.html">Accueil</a> › Services › Appels audio / vidéo</div>
+      <div class="page-hero">
+        <div class="service-icon ic-blue" data-icon="call"></div>
+        <h1>Appels audio / vidéo</h1>
+        <p>Des appels 1-à-1 comme au téléphone : ça sonne, on décroche ou on refuse, on raccroche. Audio seul ou avec vidéo.
+          Opérateur ↔ client, conseiller ↔ usager, médecin ↔ patient.</p>
+        <div class="meta"><span class="pill violet">Option du package</span><span class="pill info">Quota : appels simultanés</span></div>
+      </div>
+
+      <div class="callout info"><p>Prérequis : <a href="demarrage.html">configuration du back-end</a>, <a href="demarrage.html#webrtc"><code>webrtc.ts</code></a>,
+        <a href="demarrage.html#canal-temps-reel"><code>realtime-channel.ts</code></a>, et un <a href="webhooks.html">récepteur de webhooks</a> pour faire sonner l'appelé.</p></div>
+
+      <h2>Comment ça marche</h2>
+      <p>Exemple : une opératrice appelle un client.</p>
+      <ol class="sequence">
+        <li><span class="who ng">Angular</span> de l'opératrice clique « Appeler ». <span class="who srv">Spring Boot</span> appelle <code>POST /api/v1/calls</code> et reçoit l'appel (<code>RINGING</code>) et le <strong>jeton de l'appelant</strong>.</li>
+        <li><span class="who ng">Angular</span> de l'opératrice ouvre le canal <code>wsUrl</code> : elle entend la tonalité (<code>etat</code> avec <code>statut: RINGING</code>).</li>
+        <li><span class="who pf">Plateforme</span> envoie le webhook <code>call.ringing</code> à votre back-end, qui <strong>prévient le client</strong> : notification push, ou votre propre canal si son application est ouverte.</li>
+        <li><span class="who ng">Angular</span> du client demande son jeton (<code>POST /api/v1/calls/{id}/tokens</code> via votre back-end), ouvre le canal et envoie <code>decrocher</code> (ou <code>refuser</code>).</li>
+        <li>Les deux reçoivent <code>etat</code> avec <code>statut: ACCEPTED</code>. Chacun envoie son micro (et sa caméra) en <strong>WHIP</strong> et reçoit l'autre en <strong>WHEP</strong> dès que <code>correspondant.diffuse</code> est vrai.</li>
+        <li>L'un des deux envoie <code>raccrocher</code> : les deux reçoivent <code>fin</code>, la vidéo est coupée, webhook <code>call.ended</code>.</li>
+      </ol>
+
+      <h3>Statuts et raisons de fin</h3>
+      <p><code>RINGING</code> (sonne) → <code>ACCEPTED</code> (décroché) → <code>ENDED</code>, ou directement <code>RINGING</code> → <code>ENDED</code>.
+        Sonnerie : 45 s par défaut (<code>ringTimeoutSeconds</code>, de 15 à 120). Délai pour revenir après une coupure réseau : 30 s.</p>
+      <table>
+        <thead><tr><th>Raison (<code>endReason</code>)</th><th>Quand</th><th>Terminé par (<code>endedBy</code>)</th></tr></thead>
+        <tbody>
+          <tr><td><code>declined</code></td><td>L'appelé refuse pendant la sonnerie</td><td>l'appelé</td></tr>
+          <tr><td><code>cancelled</code></td><td>L'appelant raccroche pendant la sonnerie, ou part sans revenir dans le délai de grâce</td><td>l'appelant</td></tr>
+          <tr><td><code>no_answer</code></td><td>Personne n'a décroché avant la fin de la sonnerie (appel manqué)</td><td>null</td></tr>
+          <tr><td><code>hangup</code></td><td>Un des deux raccroche après le décroché</td><td>celui qui raccroche</td></tr>
+          <tr><td><code>disconnected</code></td><td>Un des deux a perdu la connexion et n'est pas revenu dans le délai de grâce</td><td>celui qui est parti</td></tr>
+          <tr><td><code>ended_by_api</code></td><td>Votre serveur a appelé <code>POST /api/v1/calls/{id}/end</code></td><td>null</td></tr>
+          <tr><td><code>application_deleted</code></td><td>Votre application a été supprimée par l'administrateur de la plateforme</td><td>null</td></tr>
+        </tbody>
+      </table>
+
+      <h2>Référence de l'API</h2>
+      <table>
+        <thead><tr><th>Méthode et route</th><th>Corps</th><th>Réponse</th></tr></thead>
+        <tbody>
+          <tr><td><code>POST /api/v1/calls</code></td><td><code>{"from":{"userId":"operateur-12","name":"Awa"},"to":{"userId":"client-1042","name":"M. Kaba"},"video":false,"ringTimeoutSeconds":45}</code></td><td>201, <code>{"call": …, "callerToken": …}</code></td></tr>
+          <tr><td><code>GET /api/v1/calls?userId=client-1042&amp;limit=50</code></td><td>—</td><td>Historique de l'utilisateur, le plus récent d'abord (<code>limit</code> de 1 à 200)</td></tr>
+          <tr><td><code>GET /api/v1/calls/{id}</code></td><td>—</td><td>L'appel</td></tr>
+          <tr><td><code>POST /api/v1/calls/{id}/tokens</code></td><td><code>{"userId":"client-1042","ttlSeconds":300}</code></td><td>Jeton du correspondant ; 403 si ce n'est ni l'appelant ni l'appelé, 409 si l'appel est terminé</td></tr>
+          <tr><td><code>POST /api/v1/calls/{id}/end</code></td><td>—</td><td>Termine l'appel (<code>ended_by_api</code>)</td></tr>
+        </tbody>
+      </table>
+      <p>Un appel contient : <code>id</code>, <code>from</code> et <code>to</code> (<code>userId</code>, <code>name</code>), <code>video</code>, <code>status</code>, <code>endReason</code>, <code>endedBy</code>,
+        <code>createdAt</code>, <code>ringUntil</code>, <code>acceptedAt</code>, <code>endedAt</code>, <code>durationSeconds</code>.
+        Un jeton d'appel : <code>token</code>, <code>expiresAt</code>, <code>role</code> (<code>caller</code> / <code>callee</code>), <code>callId</code>, <code>video</code>, <code>wsUrl</code>, <code>whipUrl</code>, <code>whepUrl</code>.</p>
+      <p>Refus à la création : 409 si on s'appelle soi-même ou si l'un des deux est déjà en communication ; 429 si le quota d'appels simultanés est atteint.</p>
+
+      <h3>Canal temps réel</h3>
+      <table>
+        <thead><tr><th>Qui</th><th>Message</th><th>Effet</th></tr></thead>
+        <tbody>
+          <tr><td>les deux → serveur</td><td><code>{"type":"auth","token":"…"}</code></td><td>Premier message, dans les 10 s</td></tr>
+          <tr><td>appelé</td><td><code>{"type":"decrocher"}</code></td><td><code>RINGING</code> → <code>ACCEPTED</code></td></tr>
+          <tr><td>appelé</td><td><code>{"type":"refuser"}</code></td><td>Fin <code>declined</code></td></tr>
+          <tr><td>les deux</td><td><code>{"type":"raccrocher"}</code></td><td>Fin <code>cancelled</code>, <code>declined</code> ou <code>hangup</code> selon qui et quand</td></tr>
+          <tr><td>serveur → client</td><td><code>bienvenue</code></td><td><code>callId</code>, <code>role</code>, <code>video</code>, <code>segment</code></td></tr>
+          <tr><td>serveur → client</td><td><code>etat</code></td><td><code>statut</code>, <code>video</code>, <code>moiDiffuse</code>, <code>correspondant</code> (<code>nom</code>, <code>connecte</code>, <code>diffuse</code>)</td></tr>
+          <tr><td>serveur → client</td><td><code>erreur</code></td><td><code>message</code> (par exemple « Seul l'appelé peut décrocher »)</td></tr>
+          <tr><td>serveur → client</td><td><code>fin</code></td><td><code>raison</code> puis fermeture</td></tr>
+        </tbody>
+      </table>
+
+      <h2>Back-end Spring Boot</h2>
+      <h3>Modèle et client</h3>
+      <script type="text/plain" class="code" data-lang="java" data-file="streaming/call/CallModels.java">
+        package com.example.streaming.call;
+
+        import java.time.Instant;
+        import java.time.LocalDateTime;
+        import java.util.UUID;
+
+        public final class CallModels {
+            private CallModels() {
+            }
+
+            public record UserRef(String userId, String name) {
+            }
+
+            public record CreateCall(UserRef from, UserRef to, boolean video, Integer ringTimeoutSeconds) {
+            }
+
+            /** status : RINGING, ACCEPTED ou ENDED. */
+            public record Call(UUID id, UserRef from, UserRef to, boolean video, String status, String endReason,
+                               String endedBy, LocalDateTime createdAt, LocalDateTime ringUntil,
+                               LocalDateTime acceptedAt, LocalDateTime endedAt, Long durationSeconds) {
+
+                public boolean involves(String userId) {
+                    return from.userId().equals(userId) || to.userId().equals(userId);
+                }
+            }
+
+            public record CallToken(String token, Instant expiresAt, String role, UUID callId, boolean video,
+                                    String wsUrl, String whipUrl, String whepUrl) {
+            }
+
+            public record CallCreated(Call call, CallToken callerToken) {
+            }
+
+            public record TokenRequest(String userId, Integer ttlSeconds) {
+            }
+        }
+      </script>
+      <script type="text/plain" class="code" data-lang="java" data-file="streaming/call/CallClient.java">
+        package com.example.streaming.call;
+
+        import com.example.streaming.call.CallModels.*;
+        import org.springframework.core.ParameterizedTypeReference;
+        import org.springframework.stereotype.Service;
+        import org.springframework.web.client.RestClient;
+
+        import java.util.List;
+        import java.util.UUID;
+
+        @Service
+        public class CallClient {
+
+            private final RestClient api;
+
+            public CallClient(RestClient streamingRestClient) {
+                this.api = streamingRestClient;
+            }
+
+            public CallCreated start(UserRef from, UserRef to, boolean video) {
+                return api.post().uri("/calls").body(new CreateCall(from, to, video, 45))
+                        .retrieve().body(CallCreated.class);
+            }
+
+            public Call get(UUID id) {
+                return api.get().uri("/calls/{id}", id).retrieve().body(Call.class);
+            }
+
+            public List<Call> history(String userId, int limit) {
+                return api.get().uri(u -> u.path("/calls").queryParam("userId", userId).queryParam("limit", limit).build())
+                        .retrieve().body(new ParameterizedTypeReference<>() { });
+            }
+
+            public CallToken token(UUID id, String userId) {
+                return api.post().uri("/calls/{id}/tokens", id).body(new TokenRequest(userId, 300))
+                        .retrieve().body(CallToken.class);
+            }
+
+            public Call end(UUID id) {
+                return api.post().uri("/calls/{id}/end", id).retrieve().body(Call.class);
+            }
+        }
+      </script>
+
+      <h3>Vos routes pour Angular</h3>
+      <p>L'appelant est <strong>toujours</strong> l'utilisateur connecté. Le destinataire est choisi dans votre annuaire, et votre serveur vérifie
+        que l'appel est permis (un client n'appelle pas n'importe qui).</p>
+      <script type="text/plain" class="code" data-lang="java" data-file="web/CallController.java">
+        package com.example.web;
+
+        import com.example.security.CurrentUser;
+        import com.example.streaming.call.CallClient;
+        import com.example.streaming.call.CallModels.*;
+        import org.springframework.http.CacheControl;
+        import org.springframework.http.HttpStatus;
+        import org.springframework.http.ResponseEntity;
+        import org.springframework.web.bind.annotation.*;
+        import org.springframework.web.server.ResponseStatusException;
+
+        import java.util.List;
+        import java.util.UUID;
+
+        @RestController
+        @RequestMapping("/api/calls")
+        public class CallController {
+
+            private final CallClient calls;
+            private final CurrentUser user;
+            private final UserDirectory directory; // votre annuaire : nom affiché, droits d'appel
+
+            public CallController(CallClient calls, CurrentUser user, UserDirectory directory) {
+                this.calls = calls;
+                this.user = user;
+                this.directory = directory;
+            }
+
+            record StartRequest(String to, boolean video) {
+            }
+
+            @PostMapping
+            @ResponseStatus(HttpStatus.CREATED)
+            public CallCreated start(@RequestBody StartRequest req) {
+                if (!directory.canCall(user.id(), req.to())) {
+                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Vous ne pouvez pas appeler cette personne");
+                }
+                return calls.start(new UserRef(user.id(), user.name()),
+                        new UserRef(req.to(), directory.displayName(req.to())), req.video());
+            }
+
+            /** Jeton de l'appelé (ou de l'appelant qui revient), après vérification qu'il participe à l'appel. */
+            @PostMapping("/{id}/token")
+            public ResponseEntity<CallToken> token(@PathVariable UUID id) {
+                Call call = calls.get(id);
+                if (!call.involves(user.id())) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+                return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(calls.token(id, user.id()));
+            }
+
+            @GetMapping("/{id}")
+            public Call get(@PathVariable UUID id) {
+                Call call = calls.get(id);
+                if (!call.involves(user.id())) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+                return call;
+            }
+
+            /** Journal d'appels de l'utilisateur connecté. */
+            @GetMapping
+            public List<Call> history() {
+                return calls.history(user.id(), 50);
+            }
+        }
+      </script>
+
+      <h3>Faire sonner l'appelé</h3>
+      <p>La plateforme ne connaît pas les appareils de vos utilisateurs : c'est votre back-end qui prévient l'appelé, à la réception du webhook
+        <code>call.ringing</code>. Voir le <a href="webhooks.html">récepteur de webhooks</a> pour la vérification de la signature.</p>
+      <script type="text/plain" class="code" data-lang="java" data-file="streaming/call/CallNotifier.java">
+        package com.example.streaming.call;
+
+        import com.fasterxml.jackson.databind.JsonNode;
+        import org.springframework.stereotype.Component;
+
+        /** Appelé par le récepteur de webhooks (voir la page Webhooks). */
+        @Component
+        public class CallNotifier {
+
+            private final PushService push; // votre service : Web Push, FCM, APNs, SSE…
+
+            public CallNotifier(PushService push) {
+                this.push = push;
+            }
+
+            public void onEvent(String type, JsonNode data) {
+                String callee = data.path("to").path("userId").asText();
+                String callId = data.path("callId").asText();
+                switch (type) {
+                    case "call.ringing" -> push.incomingCall(callee, callId,
+                            data.path("from").path("name").asText(), data.path("video").asBoolean());
+                    case "call.accepted" -> push.stopRinging(callee, callId); // il a décroché sur un autre appareil
+                    case "call.ended" -> {
+                        push.stopRinging(callee, callId);
+                        String reason = data.path("reason").asText();
+                        if (reason.equals("no_answer") || reason.equals("cancelled")) push.missedCall(callee, callId);
+                    }
+                    default -> { }
+                }
+            }
+        }
+      </script>
+      <div class="cards-2">
+        <div class="mini-card"><h4>Application ouverte</h4><p>Votre propre canal temps réel (SSE, WebSocket) vers Angular : affichez l'écran d'appel entrant immédiatement.</p></div>
+        <div class="mini-card"><h4>Navigateur fermé</h4><p>Web Push (service worker Angular, <code>@angular/service-worker</code>) avec <code>callId</code> dans les données.</p></div>
+        <div class="mini-card"><h4>Mobile</h4><p>FCM haute priorité (Android), PushKit + CallKit (iOS) pour un vrai écran d'appel.</p></div>
+      </div>
+
+      <h2>Front Angular</h2>
+      <h3>Service</h3>
+      <script type="text/plain" class="code" data-lang="ts" data-file="src/app/streaming/call.service.ts">
+        import { HttpClient } from '@angular/common/http';
+        import { Injectable, inject } from '@angular/core';
+        import { firstValueFrom } from 'rxjs';
+
+        export interface CallToken {
+          token: string;
+          expiresAt: string;
+          role: 'caller' | 'callee';
+          callId: string;
+          video: boolean;
+          wsUrl: string;
+          whipUrl: string;
+          whepUrl: string;
+        }
+
+        export interface CallInfo {
+          id: string;
+          from: { userId: string; name: string | null };
+          to: { userId: string; name: string | null };
+          video: boolean;
+          status: 'RINGING' | 'ACCEPTED' | 'ENDED';
+          endReason: string | null;
+          durationSeconds: number | null;
+          createdAt: string;
+        }
+
+        export type CallEvent =
+          | { type: 'bienvenue'; callId: string; role: 'caller' | 'callee'; video: boolean; segment: string }
+          | { type: 'etat'; statut: CallInfo['status']; video: boolean; moiDiffuse: boolean;
+              correspondant: { nom: string | null; connecte: boolean; diffuse: boolean } }
+          | { type: 'erreur'; message: string }
+          | { type: 'fin'; raison: string }
+          | { type: 'pong' };
+
+        @Injectable({ providedIn: 'root' })
+        export class CallService {
+          private readonly http = inject(HttpClient);
+
+          start = (to: string, video: boolean) =>
+            firstValueFrom(this.http.post<{ call: CallInfo; callerToken: CallToken }>('/api/calls', { to, video }));
+          token = (callId: string) => firstValueFrom(this.http.post<CallToken>(`/api/calls/${callId}/token`, null));
+          history = () => firstValueFrom(this.http.get<CallInfo[]>('/api/calls'));
+        }
+      </script>
+
+      <h3>Une session d'appel</h3>
+      <p>Cette classe gère un appel de bout en bout, pour l'appelant comme pour l'appelé : canal, micro / caméra, flux du correspondant, raccroché.</p>
+      <script type="text/plain" class="code" data-lang="ts" data-file="src/app/call/call-session.ts">
+        import { computed, signal } from '@angular/core';
+        import { CallEvent, CallToken } from '../streaming/call.service';
+        import { RealtimeChannel } from '../streaming/realtime-channel';
+        import { MediaSession, whep, whip } from '../streaming/webrtc';
+
+        export class CallSession {
+          readonly status = signal<'RINGING' | 'ACCEPTED' | 'ENDED'>('RINGING');
+          readonly peerName = signal<string | null>(null);
+          readonly peerConnected = signal(false);
+          readonly localStream = signal<MediaStream | null>(null);
+          readonly remoteStream = signal<MediaStream | null>(null);
+          readonly endReason = signal<string | null>(null);
+          readonly error = signal('');
+          readonly muted = signal(false);
+          readonly acceptedAt = signal<number | null>(null);
+          readonly isCaller = computed(() => this.token.role === 'caller');
+
+          private readonly channel: RealtimeChannel<CallEvent>;
+          private sending?: MediaSession;
+          private receiving?: MediaSession;
+          private startingMedia = false;
+
+          /** autoAnswer : l'appelé a déjà accepté (bouton de la notification) : décroche dès l'authentification. */
+          constructor(readonly token: CallToken, private readonly autoAnswer = false) {
+            this.channel = new RealtimeChannel<CallEvent>(token.wsUrl, token.token, (m) => this.onEvent(m));
+          }
+
+          private onEvent(m: CallEvent): void {
+            switch (m.type) {
+              case 'bienvenue':
+                if (this.autoAnswer && m.role === 'callee') this.accept();
+                break;
+              case 'etat':
+                this.status.set(m.statut);
+                this.peerName.set(m.correspondant.nom);
+                this.peerConnected.set(m.correspondant.connecte);
+                if (m.statut === 'ACCEPTED') {
+                  if (!this.acceptedAt()) this.acceptedAt.set(Date.now());
+                  void this.startSending();
+                  if (m.correspondant.diffuse) void this.startReceiving();
+                }
+                break;
+              case 'erreur':
+                this.error.set(m.message);
+                break;
+              case 'fin':
+                this.status.set('ENDED');
+                this.endReason.set(m.raison);
+                this.release();
+                break;
+            }
+          }
+
+          accept(): void { this.channel.send({ type: 'decrocher' }); }
+          decline(): void { this.channel.send({ type: 'refuser' }); }
+          hangUp(): void { this.channel.send({ type: 'raccrocher' }); }
+
+          toggleMute(): void {
+            const off = !this.muted();
+            this.localStream()?.getAudioTracks().forEach((t) => (t.enabled = !off));
+            this.muted.set(off);
+          }
+
+          /** WHIP et WHEP ne sont acceptés qu'une fois l'appel décroché. */
+          private async startSending(): Promise<void> {
+            if (this.sending || this.startingMedia) return;
+            this.startingMedia = true;
+            try {
+              const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: this.token.video });
+              this.localStream.set(stream);
+              this.sending = await whip(stream, this.token.whipUrl, this.token.token);
+            } catch (e) {
+              this.error.set(e instanceof Error ? e.message : 'Micro ou caméra indisponible');
+            } finally {
+              this.startingMedia = false;
+            }
+          }
+
+          private async startReceiving(): Promise<void> {
+            if (this.receiving) return;
+            try {
+              this.receiving = await whep(this.token.whepUrl, this.token.token, (s) => this.remoteStream.set(s));
+            } catch {
+              this.receiving = undefined; // réessayé au prochain « etat »
+            }
+          }
+
+          release(): void {
+            this.sending?.stop();
+            this.receiving?.stop();
+            this.localStream()?.getTracks().forEach((t) => t.stop());
+            this.channel.close();
+          }
+        }
+      </script>
+
+      <h3>Écran d'appel</h3>
+      <div class="tabs">
+        <section data-tab="Composant">
+          <script type="text/plain" class="code" data-lang="ts" data-file="src/app/call/call.component.ts">
+            import { Component, OnDestroy, computed, inject, signal } from '@angular/core';
+            import { CallService } from '../streaming/call.service';
+            import { CallSession } from './call-session';
+            import { MediaStreamDirective } from '../streaming/media-stream.directive';
+
+            const RAISONS: Record<string, string> = {
+              declined: 'Appel refusé', cancelled: 'Appel annulé', no_answer: 'Pas de réponse',
+              hangup: 'Appel terminé', disconnected: 'Connexion perdue', ended_by_api: 'Appel terminé',
+            };
+
+            @Component({
+              selector: 'app-call',
+              imports: [MediaStreamDirective],
+              templateUrl: './call.component.html',
+            })
+            export class CallComponent implements OnDestroy {
+              private readonly calls = inject(CallService);
+              protected readonly session = signal<CallSession | null>(null);
+              protected readonly endLabel = computed(() => {
+                const r = this.session()?.endReason();
+                return r ? (RAISONS[r] ?? 'Appel terminé') : '';
+              });
+
+              /** Passer un appel. */
+              async call(userId: string, video: boolean): Promise<void> {
+                const { callerToken } = await this.calls.start(userId, video);
+                this.session.set(new CallSession(callerToken));
+              }
+
+              /** Appel entrant (notification, ou votre canal) : accepter = jeton puis « decrocher ». */
+              async answer(callId: string): Promise<void> {
+                const token = await this.calls.token(callId);
+                this.session.set(new CallSession(token, true));
+              }
+
+              close(): void {
+                this.session()?.release();
+                this.session.set(null);
+              }
+
+              ngOnDestroy(): void {
+                this.session()?.release();
+              }
+            }
+          </script>
+        </section>
+        <section data-tab="Template">
+          <script type="text/plain" class="code" data-lang="html" data-file="src/app/call/call.component.html">
+            @if (session(); as s) {
+              <div class="call-screen">
+                <h2>{{ s.peerName() ?? 'Correspondant' }}</h2>
+
+                @switch (s.status()) {
+                  @case ('RINGING') { <p>{{ s.isCaller() ? 'Ça sonne…' : 'Appel entrant…' }}</p> }
+                  @case ('ACCEPTED') {
+                    @if (!s.peerConnected()) { <p class="warn">Connexion du correspondant perdue, attente…</p> }
+                  }
+                  @case ('ENDED') { <p>{{ endLabel() }}</p> }
+                }
+
+                @if (s.token.video) {
+                  <video class="remote" [srcObject]="s.remoteStream()" autoplay playsinline></video>
+                  <video class="local" [srcObject]="s.localStream()" autoplay playsinline muted></video>
+                } @else {
+                  <audio [srcObject]="s.remoteStream()" autoplay></audio>
+                }
+
+                <div class="actions">
+                  @if (s.status() === 'RINGING' && !s.isCaller()) {
+                    <button class="accept" (click)="s.accept()">Décrocher</button>
+                    <button class="danger" (click)="s.decline()">Refuser</button>
+                  } @else if (s.status() !== 'ENDED') {
+                    <button (click)="s.toggleMute()">{{ s.muted() ? 'Réactiver le micro' : 'Couper le micro' }}</button>
+                    <button class="danger" (click)="s.hangUp()">Raccrocher</button>
+                  } @else {
+                    <button (click)="close()">Fermer</button>
+                  }
+                </div>
+                @if (s.error()) { <p class="error">{{ s.error() }}</p> }
+              </div>
+            }
+          </script>
+        </section>
+      </div>
+      <div class="callout warn"><p>Les navigateurs bloquent la lecture du son sans geste de l'utilisateur. Le clic sur « Décrocher » ou « Appeler » compte comme geste :
+        n'ouvrez pas l'appel automatiquement sans interaction, sinon le son du correspondant peut rester muet.</p></div>
+
+      <h2>Coupures et cas particuliers</h2>
+      <ul>
+        <li><strong>Coupure réseau :</strong> l'appel continue 30 s. Rouvrez une <code>CallSession</code> avec un nouveau jeton (<code>POST /api/calls/{id}/token</code>) ; le correspondant voit <code>correspondant.connecte: false</code> en attendant.</li>
+        <li><strong>L'appelé ferme son application pendant la sonnerie :</strong> ça continue de sonner sur ses autres appareils ; l'appel finit en <code>no_answer</code>.</li>
+        <li><strong>Un appel audio peut passer en vidéo</strong> en republiant avec <code>{ audio: true, video: true }</code>.</li>
+        <li><strong>Fin de l'appel :</strong> la plateforme coupe les deux flux vidéo ; une connexion WebRTC restée ouverte ne continue pas.</li>
+        <li><strong>Ordre des webhooks non garanti :</strong> <code>call.ended</code> peut arriver avant <code>call.accepted</code>. Fiez-vous à <code>status</code>, ou relisez <code>GET /api/v1/calls/{id}</code>.</li>
+      </ul>
+    </main>
+    <aside class="toc" id="toc"></aside>
+  </div>
+  <footer id="site-footer"></footer>
+  <script src="assets/js/site.js"></script>
+</body>
+</html>

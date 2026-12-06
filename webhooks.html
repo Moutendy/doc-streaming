@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Webhooks — Streaming Platform Docs</title>
+  <meta name="description" content="Recevoir et vérifier les webhooks signés de la plateforme de streaming dans un back-end Spring Boot." />
+  <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="assets/css/style.css" />
+</head>
+<body data-page="webhooks">
+  <header id="site-header"></header>
+  <div class="layout">
+    <nav class="sidebar" id="sidebar"></nav>
+    <main class="content">
+      <div class="breadcrumb"><a href="index.html">Accueil</a> › Intégration › Webhooks</div>
+      <div class="page-hero">
+        <div class="service-icon ic-amber" data-icon="webhook"></div>
+        <h1>Webhooks</h1>
+        <p>La plateforme prévient votre back-end de ce qui se passe : un direct commence, un appel sonne, un message arrive.
+          Chaque envoi est un <code>POST</code> JSON signé, que votre serveur vérifie avant de le traiter.</p>
+        <div class="meta"><span class="pill info">HMAC-SHA256</span><span class="pill ok">3 tentatives</span></div>
+      </div>
+
+      <h2>Événements</h2>
+      <table>
+        <thead><tr><th>Type</th><th>Quand</th><th>Données (<code>data</code>)</th><th>À faire</th></tr></thead>
+        <tbody>
+          <tr><td><code>live.started</code></td><td>Le diffuseur commence</td><td><code>liveId</code>, <code>path</code>, <code>title</code>, <code>externalReference</code>, <code>startedAt</code></td><td>Afficher « en direct », prévenir les abonnés</td></tr>
+          <tr><td><code>live.ended</code></td><td>Direct terminé</td><td>mêmes champs + <code>endedAt</code>, <code>reason</code></td><td>Clôturer, proposer le replay</td></tr>
+          <tr><td><code>conference.started</code></td><td>Le premier intervenant diffuse</td><td><code>conferenceId</code>, <code>path</code>, <code>title</code>, <code>externalReference</code>, <code>startedAt</code></td><td>Afficher « séance en cours »</td></tr>
+          <tr><td><code>conference.ended</code></td><td>Conférence terminée</td><td>mêmes champs + <code>endedAt</code>, <code>reason</code></td><td>Clôturer la séance, présence</td></tr>
+          <tr><td><code>call.ringing</code></td><td>Un appel est lancé</td><td><code>callId</code>, <code>from</code>, <code>to</code> (<code>userId</code>, <code>name</code>), <code>video</code>, <code>status</code>, <code>ringUntil</code></td><td>Faire sonner <code>to.userId</code></td></tr>
+          <tr><td><code>call.accepted</code></td><td>L'appelé décroche</td><td>mêmes champs + <code>acceptedAt</code></td><td>Arrêter la sonnerie sur ses autres appareils</td></tr>
+          <tr><td><code>call.ended</code></td><td>Appel terminé</td><td>mêmes champs + <code>endedAt</code>, <code>reason</code>, <code>endedBy</code></td><td>Appel manqué (<code>no_answer</code>, <code>cancelled</code>), journal</td></tr>
+          <tr><td><code>message.created</code></td><td>Nouveau message direct</td><td><code>conversationId</code>, <code>messageId</code>, <code>from</code>, <code>to</code> (<code>userId</code>, <code>name</code>), <code>type</code>, <code>preview</code>, <code>createdAt</code></td><td>Notifier <code>to.userId</code> s'il n'est pas connecté</td></tr>
+        </tbody>
+      </table>
+
+      <h3>Enveloppe</h3>
+      <script type="text/plain" class="code" data-lang="json" data-file="POST https://mon-app.example.com/webhooks/streaming">
+        {
+          "id": "8a1f3c2e-…",
+          "type": "call.ringing",
+          "createdAt": "2026-12-06T10:15:02Z",
+          "tenantId": "8f6c2a1e-…",
+          "data": {
+            "callId": "5b0e…",
+            "from": { "userId": "operateur-12", "name": "Awa" },
+            "to": { "userId": "client-1042", "name": "M. Kaba" },
+            "video": false,
+            "status": "RINGING",
+            "ringUntil": "2026-12-06T10:15:47"
+          }
+        }
+      </script>
+
+      <h3>Signature</h3>
+      <p>En-tête <code>X-Streaming-Signature: t=&lt;horodatage unix&gt;,v1=&lt;signature&gt;</code>, où <code>signature</code> est le HMAC-SHA256, en hexadécimal,
+        de <code>t + "." + corps brut</code>, calculé avec votre clé <code>whsec_…</code>.</p>
+      <ol>
+        <li>Lire le corps <strong>brut</strong>, octet pour octet, avant toute désérialisation.</li>
+        <li>Refuser si <code>t</code> a plus de 5 minutes d'écart avec l'heure du serveur (rejeu).</li>
+        <li>Recalculer la signature et la comparer en temps constant.</li>
+        <li>Répondre 401 si elle ne correspond pas ; sinon répondre 2xx <strong>tout de suite</strong>, et traiter ensuite.</li>
+      </ol>
+
+      <h2>Récepteur Spring Boot</h2>
+      <h3>Vérification de la signature</h3>
+      <script type="text/plain" class="code" data-lang="java" data-file="streaming/webhook/WebhookSignature.java">
+        package com.example.streaming.webhook;
+
+        import javax.crypto.Mac;
+        import javax.crypto.spec.SecretKeySpec;
+        import java.nio.charset.StandardCharsets;
+        import java.security.MessageDigest;
+        import java.time.Instant;
+        import java.util.HexFormat;
+
+        /** Vérifie X-Streaming-Signature: t=<unix>,v1=<hex HMAC-SHA256 de "t.corps">. */
+        public final class WebhookSignature {
+
+            private static final long TOLERANCE_SECONDS = 300;
+
+            private WebhookSignature() {
+            }
+
+            public static boolean isValid(String secret, String header, byte[] body, Instant now) {
+                if (secret == null || secret.isBlank() || header == null) return false;
+                Long t = null;
+                String v1 = null;
+                for (String part : header.split(",")) {
+                    String[] kv = part.trim().split("=", 2);
+                    if (kv.length != 2) continue;
+                    if (kv[0].equals("t")) {
+                        try { t = Long.parseLong(kv[1]); } catch (NumberFormatException e) { return false; }
+                    } else if (kv[0].equals("v1")) {
+                        v1 = kv[1];
+                    }
+                }
+                if (t == null || v1 == null || Math.abs(now.getEpochSecond() - t) > TOLERANCE_SECONDS) return false;
+                try {
+                    Mac mac = Mac.getInstance("HmacSHA256");
+                    mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+                    mac.update((t + ".").getBytes(StandardCharsets.UTF_8));
+                    byte[] expected = HexFormat.of().formatHex(mac.doFinal(body)).getBytes(StandardCharsets.US_ASCII);
+                    return MessageDigest.isEqual(expected, v1.getBytes(StandardCharsets.US_ASCII)); // temps constant
+                } catch (Exception e) {
+                    return false;
+                }
+            }
+        }
+      </script>
+
+      <h3>Contrôleur</h3>
+      <p>Le corps est reçu en <code>byte[]</code> pour garder les octets exacts. Le traitement part en arrière-plan : la plateforme attend une réponse en moins de 5 secondes.</p>
+      <script type="text/plain" class="code" data-lang="java" data-file="streaming/webhook/StreamingWebhookController.java">
+        package com.example.streaming.webhook;
+
+        import com.example.streaming.StreamingProperties;
+        import com.fasterxml.jackson.databind.JsonNode;
+        import com.fasterxml.jackson.databind.ObjectMapper;
+        import org.springframework.http.ResponseEntity;
+        import org.springframework.web.bind.annotation.*;
+
+        import java.io.IOException;
+        import java.time.Instant;
+
+        @RestController
+        class StreamingWebhookController {
+
+            private final StreamingProperties props;
+            private final ObjectMapper mapper;
+            private final WebhookDispatcher dispatcher;
+
+            StreamingWebhookController(StreamingProperties props, ObjectMapper mapper, WebhookDispatcher dispatcher) {
+                this.props = props;
+                this.mapper = mapper;
+                this.dispatcher = dispatcher;
+            }
+
+            @PostMapping("/webhooks/streaming")
+            ResponseEntity<Void> receive(@RequestHeader(name = "X-Streaming-Signature", required = false) String signature,
+                                         @RequestBody byte[] body) throws IOException {
+                if (!WebhookSignature.isValid(props.webhookSecret(), signature, body, Instant.now())) {
+                    return ResponseEntity.status(401).build();
+                }
+                JsonNode event = mapper.readTree(body);
+                dispatcher.dispatch(event);                 // @Async : on répond sans attendre
+                return ResponseEntity.noContent().build();
+            }
+        }
+      </script>
+      <div class="callout info"><p><strong>Spring Boot 4</strong> utilise Jackson 3 : remplacez <code>com.fasterxml.jackson.databind</code> par <code>tools.jackson.databind</code>
+        (<code>JsonNode</code>, <code>ObjectMapper</code> ou <code>JsonMapper</code>). Le reste est identique.</p></div>
+
+      <h3>Traitement</h3>
+      <p>Une nouvelle tentative porte le <strong>même <code>id</code></strong> : ignorez un événement déjà traité. L'ordre d'arrivée n'est pas garanti.</p>
+      <script type="text/plain" class="code" data-lang="java" data-file="streaming/webhook/WebhookDispatcher.java">
+        package com.example.streaming.webhook;
+
+        import com.example.streaming.call.CallNotifier;
+        import com.fasterxml.jackson.databind.JsonNode;
+        import org.slf4j.Logger;
+        import org.slf4j.LoggerFactory;
+        import org.springframework.scheduling.annotation.Async;
+        import org.springframework.stereotype.Component;
+
+        @Component
+        public class WebhookDispatcher {
+
+            private static final Logger log = LoggerFactory.getLogger(WebhookDispatcher.class);
+
+            private final ProcessedEvents processed;  // ids déjà traités (table avec contrainte unique)
+            private final CallNotifier calls;
+            private final ChatNotifier chat;
+            private final LiveEvents lives;
+
+            public WebhookDispatcher(ProcessedEvents processed, CallNotifier calls, ChatNotifier chat, LiveEvents lives) {
+                this.processed = processed;
+                this.calls = calls;
+                this.chat = chat;
+                this.lives = lives;
+            }
+
+            @Async
+            public void dispatch(JsonNode event) {
+                String id = event.path("id").asText();
+                if (!processed.markIfNew(id)) return;   // nouvelle tentative d'un événement déjà traité
+                String type = event.path("type").asText();
+                JsonNode data = event.path("data");
+                try {
+                    switch (type) {
+                        case "call.ringing", "call.accepted", "call.ended" -> calls.onEvent(type, data);
+                        case "message.created" -> chat.onMessage(data);
+                        case "live.started", "live.ended", "conference.started", "conference.ended" -> lives.onEvent(type, data);
+                        default -> log.debug("Webhook ignoré : {}", type);
+                    }
+                } catch (Exception e) {
+                    log.error("Traitement du webhook {} ({}) en échec", id, type, e);
+                }
+            }
+        }
+      </script>
+      <script type="text/plain" class="code" data-lang="java" data-file="Application.java">
+        @SpringBootApplication
+        @EnableAsync          // nécessaire pour @Async
+        @EnableScheduling     // si vous relevez les participants de conférence périodiquement
+        public class Application {
+            public static void main(String[] args) {
+                SpringApplication.run(Application.class, args);
+            }
+        }
+      </script>
+      <script type="text/plain" class="code" data-lang="java" data-file="streaming/webhook/ChatNotifier.java">
+        @Component
+        public class ChatNotifier {
+
+            private final PushService push;
+            private final PresenceService presence; // votre suivi : l'utilisateur a-t-il l'application ouverte ?
+
+            public ChatNotifier(PushService push, PresenceService presence) {
+                this.push = push;
+                this.presence = presence;
+            }
+
+            public void onMessage(JsonNode data) {
+                String to = data.path("to").path("userId").asText();
+                if (presence.isOnline(to)) return; // il le reçoit déjà par le canal temps réel
+                String preview = switch (data.path("type").asText()) {
+                    case "AUDIO" -> "🎤 Message vocal";
+                    case "FILE" -> "📎 Fichier";
+                    default -> data.path("preview").asText("");
+                };
+                push.newMessage(to, data.path("conversationId").asText(), preview);
+            }
+        }
+      </script>
+
+      <h3>Tester la signature</h3>
+      <script type="text/plain" class="code" data-lang="java" data-file="src/test/java/.../WebhookSignatureTest.java">
+        class WebhookSignatureTest {
+
+            static String sign(String secret, long t, String body) throws Exception {
+                Mac mac = Mac.getInstance("HmacSHA256");
+                mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+                return HexFormat.of().formatHex(mac.doFinal((t + "." + body).getBytes(StandardCharsets.UTF_8)));
+            }
+
+            @Test
+            void accepteUneSignatureValide_refuseUnCorpsModifieOuTropAncien() throws Exception {
+                String secret = "whsec_test", body = "{\"id\":\"1\",\"type\":\"call.ringing\"}";
+                Instant now = Instant.parse("2026-12-06T10:00:00Z");
+                long t = now.getEpochSecond();
+                String header = "t=" + t + ",v1=" + sign(secret, t, body);
+
+                assertTrue(WebhookSignature.isValid(secret, header, body.getBytes(StandardCharsets.UTF_8), now));
+                assertFalse(WebhookSignature.isValid(secret, header, (body + " ").getBytes(StandardCharsets.UTF_8), now));
+                assertFalse(WebhookSignature.isValid(secret, header, body.getBytes(StandardCharsets.UTF_8), now.plusSeconds(301)));
+                assertFalse(WebhookSignature.isValid("autre", header, body.getBytes(StandardCharsets.UTF_8), now));
+            }
+        }
+      </script>
+
+      <h2>Livraison</h2>
+      <ul>
+        <li>Envoi en arrière-plan : un webhook en échec ne bloque jamais l'appel, le message ou le direct.</li>
+        <li>Jusqu'à 3 tentatives, délai de réponse de 5 s. Une nouvelle tentative porte le même <code>id</code>.</li>
+        <li>L'URL de webhook doit être en HTTPS et joignable depuis Internet. En développement, exposez votre <code>localhost</code> avec un tunnel HTTPS
+          et donnez son adresse à l'administrateur.</li>
+        <li>La route <code>/webhooks/streaming</code> doit être accessible sans authentification utilisateur et exclue de la protection CSRF :
+          c'est la signature qui l'authentifie (voir la <a href="demarrage.html#utilisateur-connecte"><code>SecurityFilterChain</code></a>).</li>
+      </ul>
+    </main>
+    <aside class="toc" id="toc"></aside>
+  </div>
+  <footer id="site-footer"></footer>
+  <script src="assets/js/site.js"></script>
+</body>
+</html>

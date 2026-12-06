@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Streaming Platform — Documentation d'intégration Angular + Spring Boot</title>
+  <meta name="description" content="Intégrer les directs, conférences, appels audio / vidéo et messages directs de la plateforme de streaming dans une application Angular + Spring Boot." />
+  <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="assets/css/style.css" />
+</head>
+<body data-page="accueil">
+  <header id="site-header"></header>
+
+  <main>
+    <!-- Bandeau -->
+    <section class="hero">
+      <div>
+        <span class="eyebrow"><span class="dot"></span>Guide d'intégration · Angular + Spring Boot</span>
+        <h1>Ajoutez le <span class="gradient-text">direct, la visio, les appels et la messagerie</span> à votre application</h1>
+        <p class="lead">
+          Pas à pas, service par service : ce que votre back-end Spring Boot appelle, ce que votre front Angular affiche,
+          et le code prêt à copier pour chaque étape.
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="demarrage.html">Commencer l'intégration →</a>
+          <a class="btn btn-ghost" href="#services">Voir les services</a>
+        </div>
+        <div class="stack-badges">
+          <span class="stack-badge"><b>Spring Boot</b> 3.4+ · Java 21</span>
+          <span class="stack-badge"><b>Angular</b> 17+ · signals</span>
+          <span class="stack-badge"><b>WebRTC</b> WHIP / WHEP</span>
+          <span class="stack-badge"><b>OAuth2</b> client credentials</span>
+        </div>
+      </div>
+
+      <div class="hero-visual" aria-hidden="true">
+        <div class="scene">
+          <svg viewBox="0 0 600 420" preserveAspectRatio="xMidYMid slice">
+            <defs>
+              <linearGradient id="ciel" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#c9d6ff" /><stop offset=".55" stop-color="#e6dcff" /><stop offset="1" stop-color="#ffe3f0" />
+              </linearGradient>
+              <linearGradient id="m1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8fa4f2" /><stop offset="1" stop-color="#b7a9f5" /></linearGradient>
+              <linearGradient id="m2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5f74d9" /><stop offset="1" stop-color="#8c76e0" /></linearGradient>
+              <linearGradient id="m3" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a4699" /><stop offset="1" stop-color="#5a3f8f" /></linearGradient>
+              <linearGradient id="m4" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#232a66" /><stop offset="1" stop-color="#3b2466" /></linearGradient>
+              <radialGradient id="soleil" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#fff" stop-opacity=".95" /><stop offset="1" stop-color="#fff" stop-opacity="0" /></radialGradient>
+            </defs>
+            <rect width="600" height="420" fill="url(#ciel)" />
+            <circle cx="420" cy="120" r="90" fill="url(#soleil)" />
+            <path d="M0 250 L90 170 L150 210 L240 120 L330 200 L400 150 L480 210 L560 160 L600 190 V420 H0 Z" fill="url(#m1)" opacity=".75" />
+            <path d="M0 290 L70 230 L130 260 L210 180 L290 250 L360 205 L450 270 L520 220 L600 260 V420 H0 Z" fill="url(#m2)" opacity=".9" />
+            <path d="M210 180 L232 200 L222 199 L240 214 L200 206 Z M400 150 L418 166 L405 165 Z" fill="#fff" opacity=".55" />
+            <path d="M0 330 L90 280 L170 320 L250 270 L340 320 L430 285 L520 330 L600 300 V420 H0 Z" fill="url(#m3)" />
+            <path d="M0 375 L110 340 L200 365 L300 335 L400 370 L500 345 L600 370 V420 H0 Z" fill="url(#m4)" />
+          </svg>
+        </div>
+
+        <div class="glass-card float-card stat">
+          <span class="pill live"><span class="blink"></span>EN DIRECT</span>
+          <div class="big-number">1 248</div>
+          <div style="color:var(--muted);font-size:.78rem">spectateurs connectés</div>
+          <div class="bars"><i style="height:30%"></i><i style="height:55%"></i><i style="height:40%"></i><i style="height:75%"></i><i style="height:60%"></i><i style="height:95%"></i><i style="height:70%"></i></div>
+        </div>
+
+        <div class="glass-card float-card chat">
+          <h4>Messages</h4>
+          <div class="bubble">Bonjour, mon dossier est-il complet ?</div>
+          <div class="bubble me">Oui, je vous rappelle dans 5 min.</div>
+          <div class="bubble">🎤 Message vocal · 0:12</div>
+        </div>
+
+        <div class="glass-card float-card call">
+          <div class="row">
+            <span class="avatar">AK</span>
+            <div><b style="font-size:.9rem">Awa K.</b><div style="color:var(--muted);font-size:.78rem">Appel vidéo entrant…</div></div>
+          </div>
+          <div class="call-actions"><span class="decline">Refuser</span><span class="accept">Décrocher</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Services -->
+    <section class="section" id="services">
+      <div class="section-head">
+        <span class="eyebrow"><span class="dot"></span>Quatre services, une seule intégration</span>
+        <h2>Choisissez ce que votre application propose</h2>
+        <p>Chaque service s'active séparément dans le package de votre application. Le direct est inclus ; les trois autres sont des options.</p>
+      </div>
+      <div class="service-grid">
+        <a class="service-card" href="directs.html">
+          <div class="service-icon ic-pink" data-icon="live"></div>
+          <h3>Directs (live)</h3>
+          <p>Un diffuseur, des milliers de spectateurs. Cours en ligne, événements, ventes en direct.</p>
+          <span class="more">Intégrer les directs →</span>
+        </a>
+        <a class="service-card" href="conferences.html">
+          <div class="service-icon ic-violet" data-icon="conference"></div>
+          <h3>Conférences / cours</h3>
+          <p>Un animateur, des participants qui lèvent la main et prennent la parole quand il la leur donne.</p>
+          <span class="more">Intégrer les conférences →</span>
+        </a>
+        <a class="service-card" href="appels.html">
+          <div class="service-icon ic-blue" data-icon="call"></div>
+          <h3>Appels audio / vidéo</h3>
+          <p>Appels 1-à-1 : sonnerie, décroché, raccroché. Opérateur ↔ client, médecin ↔ patient.</p>
+          <span class="more">Intégrer les appels →</span>
+        </a>
+        <a class="service-card" href="messages.html">
+          <div class="service-icon ic-teal" data-icon="message"></div>
+          <h3>Messages directs</h3>
+          <p>Conversations 1-à-1 en temps réel : texte, messages vocaux et fichiers, accusés de lecture.</p>
+          <span class="more">Intégrer la messagerie →</span>
+        </a>
+      </div>
+    </section>
+
+    <!-- Comment ça marche -->
+    <section class="section">
+      <div class="split">
+        <div>
+          <span class="eyebrow"><span class="dot"></span>Architecture</span>
+          <h2 style="font-size:clamp(1.7rem,3vw,2.3rem);letter-spacing:-.03em;margin:14px 0 12px;line-height:1.15">Vos secrets restent sur votre serveur</h2>
+          <p style="color:var(--text-soft)">
+            Votre back-end Spring Boot est le seul à connaître le <code>client_secret</code>. Il décide qui a le droit
+            de faire quoi, puis remet au navigateur un <strong>jeton court</strong> (5 minutes) limité à une salle, un appel
+            ou une messagerie. Le navigateur s'en sert pour ouvrir le canal temps réel et la vidéo, rien de plus.
+          </p>
+          <a class="btn btn-ghost" href="demarrage.html#architecture" style="margin-top:12px">Comprendre l'architecture →</a>
+        </div>
+        <div class="steps">
+          <div class="step"><h3>Spring Boot obtient un jeton</h3><p>OAuth2 <em>client credentials</em> auprès de Keycloak, renouvelé automatiquement.</p></div>
+          <div class="step"><h3>Il appelle l'API</h3><p>Crée le direct, la conférence, l'appel ou la conversation.</p></div>
+          <div class="step"><h3>Il remet un jeton court</h3><p>À l'utilisateur connecté chez vous, avec le bon rôle.</p></div>
+          <div class="step"><h3>Angular se connecte</h3><p>Canal temps réel (WebSocket) et vidéo (WHIP / WHEP).</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="cta">
+      <h2>Prêt à intégrer ?</h2>
+      <p>Commencez par configurer votre back-end : 15 minutes, et votre premier appel à l'API répond.</p>
+      <a class="btn btn-primary" href="demarrage.html">Installation et concepts →</a>
+    </section>
+  </main>
+
+  <footer id="site-footer"></footer>
+  <script src="assets/js/site.js"></script>
+</body>
+</html>
